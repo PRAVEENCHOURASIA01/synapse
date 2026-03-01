@@ -1,5 +1,3 @@
-# Synapse
-
 ```
 ███████╗██╗   ██╗███╗   ██╗ █████╗ ██████╗ ███████╗███████╗
 ██╔════╝╚██╗ ██╔╝████╗  ██║██╔══██╗██╔══██╗██╔════╝██╔════╝
@@ -10,8 +8,11 @@
 
 Terminal workspace. AI-enhanced. Open source.
 ```
+```🚀 Current Mission: We are currently trying to optimize the terminal and fix the PTY errors.```
 
 **Synapse is a cross-platform terminal workspace with optional local AI assistance.** It enhances your existing terminal — it does not replace it. AI runs entirely on your machine; no data ever leaves your system.
+
+<img width="3040" height="1579" alt="Screenshot from 2026-03-02 03-53-53" src="https://github.com/user-attachments/assets/30b97a18-063a-41f0-9ae0-5f9ab381cefa" />
 
 ---
 
