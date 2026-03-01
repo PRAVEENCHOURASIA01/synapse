@@ -253,5 +253,5 @@ Contributions are welcome! Synapse is designed to be simple for open-source cont
 MIT License. See [LICENSE](LICENSE) for details.
 
 ```
-Copyright (c) 2024 Synapse Contributors
+Copyright (c) 2026 Synapse Contributors
 ```
