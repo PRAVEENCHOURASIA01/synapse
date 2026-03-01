@@ -1,0 +1,22 @@
+# Build
+synapse
+
+# Go
+bin/
+*.exe
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.env
+
+# Models
+models/
+*.gguf
+
+# User config
+.synapse/
+
+# OS
+.DS_Store

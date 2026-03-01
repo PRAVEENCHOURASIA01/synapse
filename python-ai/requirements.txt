@@ -1,0 +1,13 @@
+# Synapse Python AI Engine — dependencies
+#
+# Install with:
+#   pip install -r requirements.txt
+#
+# For GPU acceleration with llama-cpp-python, see:
+#   https://github.com/abetlen/llama-cpp-python#installation-with-specific-hardware-acceleration
+
+# Core AI inference backend
+llama-cpp-python>=0.2.90
+
+# System info (RAM detection, process management)
+psutil>=5.9.0
