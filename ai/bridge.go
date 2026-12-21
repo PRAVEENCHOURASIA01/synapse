@@ -3,6 +3,7 @@ package ai
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,202 +11,327 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/synapse-terminal/synapse/config"
+	"github.com/synapse-terminal/synapse/terminal"
 )
 
-// Message is a JSON line exchanged between Go and Python.
 type Message struct {
-	Type string `json:"type"`
-	Data string `json:"data,omitempty"`
+	Type  string `json:"type"`
+	Data  string `json:"data,omitempty"`
+	ID    int    `json:"id,omitempty"`
+	Model bool   `json:"model,omitempty"`
+	Cwd   string `json:"cwd,omitempty"`
+	Shell string `json:"shell,omitempty"`
+	OS    string `json:"os,omitempty"`
 }
 
-// Bridge manages the Python AI subprocess.
+type Options struct {
+	Command   []string
+	Env       []string
+	ModelPath string
+	Enabled   bool
+	LogPath   string
+}
+
 type Bridge struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	reader *bufio.Reader
-	mu     sync.Mutex
-	cfg    *config.Config
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	msgs     chan Message
+	outbox   chan []byte
+	stopping chan struct{}
+	exited   chan struct{}
+	stopOnce sync.Once
+	mu       sync.Mutex
+	nextID   int
+	stderr   *tailWriter
 }
 
-// NewBridge spawns the Python AI engine and returns a connected Bridge.
-func NewBridge(cfg *config.Config) (*Bridge, error) {
-	pythonPath, err := resolvePython()
-	if err != nil {
-		return nil, fmt.Errorf("could not find Python 3: %w", err)
-	}
+const (
+	outboxSize   = 64
+	stopWait     = 3 * time.Second
+	stderrKeep   = 4096
+	maxLineBytes = 1 << 20
+)
 
-	scriptPath, err := resolveScript()
-	if err != nil {
-		return nil, fmt.Errorf("could not locate python-ai/main.py: %w", err)
+func Start(opts Options) (*Bridge, error) {
+	if len(opts.Command) == 0 {
+		return nil, errors.New("no AI engine command was given")
 	}
-
-	cmd := exec.Command(pythonPath, scriptPath)
+	cmd := exec.Command(opts.Command[0], opts.Command[1:]...)
 	cmd.Env = append(os.Environ(),
-		fmt.Sprintf("SYNAPSE_MODEL_PATH=%s", cfg.ModelPath),
-		fmt.Sprintf("SYNAPSE_AI_ENABLED=%v", cfg.AIEnabled),
+		"SYNAPSE_MODEL_PATH="+opts.ModelPath,
+		fmt.Sprintf("SYNAPSE_AI_ENABLED=%v", opts.Enabled),
+		"PYTHONUNBUFFERED=1",
+		"PYTHONIOENCODING=utf-8",
+		"PYTHONUTF8=1",
+		"PYTHONDONTWRITEBYTECODE=1",
 	)
-	cmd.Stderr = os.Stderr // surface Python errors in the terminal
+	cmd.Env = append(cmd.Env, opts.Env...)
+	terminal.Detach(cmd)
+
+	stderr := &tailWriter{limit: stderrKeep}
+	if opts.LogPath != "" {
+		if f := openLog(opts.LogPath); f != nil {
+			stderr.file = f
+		}
+	}
+	cmd.Stderr = stderr
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, fmt.Errorf("failed to open stdin pipe: %w", err)
+		stderr.Close()
+		return nil, fmt.Errorf("could not connect to the AI engine: %w", err)
 	}
-
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		stdin.Close()
-		return nil, fmt.Errorf("failed to open stdout pipe: %w", err)
+		stderr.Close()
+		return nil, fmt.Errorf("could not connect to the AI engine: %w", err)
 	}
-
 	if err := cmd.Start(); err != nil {
-		stdin.Close()
-		return nil, fmt.Errorf("failed to start AI engine: %w", err)
+		stderr.Close()
+		return nil, fmt.Errorf("could not start the AI engine: %w", err)
 	}
 
 	b := &Bridge{
-		cmd:    cmd,
-		stdin:  stdin,
-		reader: bufio.NewReader(stdout),
-		cfg:    cfg,
+		cmd:      cmd,
+		stdin:    stdin,
+		msgs:     make(chan Message, 64),
+		outbox:   make(chan []byte, outboxSize),
+		stopping: make(chan struct{}),
+		exited:   make(chan struct{}),
+		stderr:   stderr,
 	}
-
-	// Verify the process is alive with a ping.
-	if err := b.Send(Message{Type: "ping"}); err != nil {
-		b.Stop()
-		return nil, fmt.Errorf("AI engine did not respond to ping: %w", err)
-	}
-
+	go b.writeLoop()
+	go b.readLoop(stdout)
 	return b, nil
 }
 
-// Send writes a JSON message to the Python process stdin.
-func (b *Bridge) Send(msg Message) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+func (b *Bridge) Messages() <-chan Message {
+	return b.msgs
+}
 
+func (b *Bridge) Send(msg Message) error {
 	data, err := json.Marshal(msg)
 	if err != nil {
-		return fmt.Errorf("failed to marshal message: %w", err)
+		return err
 	}
-	_, err = fmt.Fprintf(b.stdin, "%s\n", data)
-	return err
+	data = append(data, '\n')
+	select {
+	case <-b.exited:
+		return errors.New("the AI engine is not running")
+	case <-b.stopping:
+		return errors.New("the AI engine is stopping")
+	default:
+	}
+	select {
+	case b.outbox <- data:
+		return nil
+	default:
+		return errors.New("the AI engine is busy; try again in a moment")
+	}
 }
 
-// Receive reads the next JSON message from the Python process stdout.
-func (b *Bridge) Receive() (Message, error) {
-	line, err := b.reader.ReadString('\n')
-	if err != nil {
-		return Message{}, fmt.Errorf("failed to read from AI engine: %w", err)
-	}
-
-	line = strings.TrimSpace(line)
-	var msg Message
-	if err := json.Unmarshal([]byte(line), &msg); err != nil {
-		return Message{}, fmt.Errorf("failed to parse AI response %q: %w", line, err)
-	}
-	return msg, nil
-}
-
-// Translate sends a translate request and waits for a command_preview response.
-func (b *Bridge) Translate(text string) (Message, error) {
-	if err := b.Send(Message{Type: "translate", Data: text}); err != nil {
-		return Message{}, err
-	}
-	return b.Receive()
-}
-
-// Query sends a query and waits for a response.
-func (b *Bridge) Query(text string) (Message, error) {
-	if err := b.Send(Message{Type: "query", Data: text}); err != nil {
-		return Message{}, err
-	}
-	return b.Receive()
-}
-
-// Stop terminates the Python subprocess gracefully.
-func (b *Bridge) Stop() {
+func (b *Bridge) Request(msg Message) (int, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.nextID++
+	id := b.nextID
+	b.mu.Unlock()
+	msg.ID = id
+	return id, b.Send(msg)
+}
 
-	if b.stdin != nil {
-		// Best-effort: signal the child to exit.
-		_ = json.NewEncoder(b.stdin).Encode(Message{Type: "quit"})
-		b.stdin.Close()
-	}
-	if b.cmd != nil && b.cmd.Process != nil {
-		_ = b.cmd.Process.Kill()
-		_ = b.cmd.Wait()
+func (b *Bridge) StderrTail() string {
+	return b.stderr.String()
+}
+
+func (b *Bridge) Done() <-chan struct{} {
+	return b.exited
+}
+
+func (b *Bridge) Stop() {
+	b.StopWithin(stopWait)
+}
+
+func (b *Bridge) StopWithin(grace time.Duration) {
+	b.stopOnce.Do(func() {
+		data, _ := json.Marshal(Message{Type: "quit"})
+		select {
+		case b.outbox <- append(data, '\n'):
+		default:
+		}
+		close(b.stopping)
+		select {
+		case <-b.exited:
+		case <-time.After(grace):
+			terminal.KillTree(b.cmd)
+			<-b.exited
+		}
+	})
+}
+
+func (b *Bridge) writeLoop() {
+	defer b.stdin.Close()
+	for {
+		select {
+		case data := <-b.outbox:
+			if _, err := b.stdin.Write(data); err != nil {
+				return
+			}
+		case <-b.stopping:
+			for {
+				select {
+				case data := <-b.outbox:
+					if _, err := b.stdin.Write(data); err != nil {
+						return
+					}
+				default:
+					return
+				}
+			}
+		case <-b.exited:
+			return
+		}
 	}
 }
 
-// resolvePython finds a Python 3 binary.
-// Priority order:
-//  1. SYNAPSE_PYTHON_PATH environment variable
-//  2. ~/.synapse/env file written by install.sh (points to venv)
-//  3. PATH fallback
-func resolvePython() (string, error) {
-	// 1. Explicit env var override.
-	if p := os.Getenv("SYNAPSE_PYTHON_PATH"); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
+func (b *Bridge) readLoop(stdout io.Reader) {
+	reader := bufio.NewReaderSize(stdout, 64*1024)
+	for {
+		line, err := readLine(reader)
+		if line != "" {
+			if msg, ok := ParseLine(line); ok {
+				b.deliver(msg)
+			} else {
+				b.stderr.Write([]byte("unreadable engine output: " + line + "\n"))
+			}
+		}
+		if err != nil {
+			break
 		}
 	}
-
-	// 2. ~/.synapse/env file (written by install.sh with venv path).
-	if p := pythonFromEnvFile(); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
-		}
+	waitErr := b.cmd.Wait()
+	b.stderr.Close()
+	close(b.exited)
+	select {
+	case <-b.stopping:
+	default:
+		b.deliver(Message{Type: "exited", Data: exitReason(waitErr, b.stderr.String())})
 	}
-
-	// 3. PATH fallback.
-	for _, name := range []string{"python3", "python3.12", "python3.11", "python3.10", "python"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
-	}
-	return "", fmt.Errorf("python3 not found — run bash scripts/install.sh to set up the environment")
+	close(b.msgs)
 }
 
-// pythonFromEnvFile reads SYNAPSE_PYTHON_PATH from ~/.synapse/env.
-func pythonFromEnvFile() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
+func (b *Bridge) deliver(msg Message) {
+	select {
+	case b.msgs <- msg:
+	case <-b.stopping:
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".synapse", "env"))
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "SYNAPSE_PYTHON_PATH=") {
-			return strings.TrimPrefix(line, "SYNAPSE_PYTHON_PATH=")
-		}
-	}
-	return ""
 }
 
-// resolveScript finds the python-ai/main.py script relative to the binary.
-func resolveScript() (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	// Try relative to the binary location.
-	dir := filepath.Dir(exe)
-	candidates := []string{
-		filepath.Join(dir, "python-ai", "main.py"),
-		filepath.Join(dir, "..", "python-ai", "main.py"),
-		// During development, relative to working directory.
-		"python-ai/main.py",
-	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			return c, nil
+func readLine(r *bufio.Reader) (string, error) {
+	var buf []byte
+	for {
+		chunk, isPrefix, err := r.ReadLine()
+		if len(buf) < maxLineBytes {
+			buf = append(buf, chunk...)
+		}
+		if err != nil {
+			return strings.TrimSpace(string(buf)), err
+		}
+		if !isPrefix {
+			return strings.TrimSpace(string(buf)), nil
 		}
 	}
-	return "", fmt.Errorf("could not find python-ai/main.py — ensure you are running from the synapse project root")
+}
+
+func ParseLine(line string) (Message, bool) {
+	start := strings.IndexByte(line, '{')
+	for start >= 0 {
+		var msg Message
+		if err := json.Unmarshal([]byte(line[start:]), &msg); err == nil && msg.Type != "" {
+			return msg, true
+		}
+		next := strings.IndexByte(line[start+1:], '{')
+		if next < 0 {
+			break
+		}
+		start += next + 1
+	}
+	return Message{}, false
+}
+
+func exitReason(err error, stderr string) string {
+	last := lastLines(stderr, 3)
+	switch {
+	case err == nil && last == "":
+		return "it closed without saying why"
+	case last == "":
+		return err.Error()
+	default:
+		return last
+	}
+}
+
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	var kept []string
+	for i := len(lines) - 1; i >= 0 && len(kept) < n; i-- {
+		if l := strings.TrimSpace(lines[i]); l != "" {
+			kept = append([]string{l}, kept...)
+		}
+	}
+	return strings.Join(kept, " | ")
+}
+
+type tailWriter struct {
+	mu    sync.Mutex
+	limit int
+	buf   []byte
+	file  *os.File
+}
+
+func (t *tailWriter) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.limit*2 {
+		t.buf = append([]byte(nil), t.buf[len(t.buf)-t.limit:]...)
+	}
+	if t.file != nil {
+		t.file.Write(p)
+	}
+	return len(p), nil
+}
+
+func (t *tailWriter) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.buf) > t.limit {
+		return string(t.buf[len(t.buf)-t.limit:])
+	}
+	return string(t.buf)
+}
+
+func (t *tailWriter) Close() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.file != nil {
+		t.file.Close()
+		t.file = nil
+	}
+}
+
+func openLog(path string) *os.File {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil
+	}
+	if info, err := os.Stat(path); err == nil && info.Size() > 1<<20 {
+		os.Rename(path, path+".old")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil
+	}
+	fmt.Fprintf(f, "\n--- AI engine started %s ---\n", time.Now().Format(time.RFC3339))
+	return f
 }

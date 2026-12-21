@@ -1,123 +1,68 @@
-"""
-Synapse AI Engine — model loading and inference via llama-cpp-python.
-"""
-
 import os
 import sys
-from pathlib import Path
-from typing import Optional
+import traceback
 
 
 class AIEngine:
-    """
-    Wraps llama-cpp-python for text generation.
-
-    If `enabled` is False or the model file is missing, the engine operates
-    in stub mode — returning rule-based or placeholder responses so the rest
-    of the application continues to function.
-    """
-
-    def __init__(self, model_path: str, enabled: bool = True) -> None:
+    def __init__(self, model_path, enabled=True):
+        self.model_path = os.path.expanduser(model_path or "")
         self.enabled = enabled
-        self.model_path = os.path.expanduser(model_path) if model_path else ""
+        self.status = ""
         self._llm = None
+        if not enabled:
+            self.status = "AI is turned off in the Synapse settings."
+        elif not self.model_path:
+            self.status = "No AI model has been set up yet."
+        elif not os.path.isfile(self.model_path):
+            self.status = "The AI model file is missing: " + self.model_path
+        else:
+            self._load()
 
-        if self.enabled and self.model_path:
-            self._load_model()
-
-    def _load_model(self) -> None:
-        """Attempt to load the GGUF model via llama-cpp-python."""
-        if not Path(self.model_path).exists():
-            print(
-                f"[synapse-ai] Warning: model file not found at {self.model_path}. "
-                "Running in stub mode. Download the GGUF file to proceed.",
-                file=sys.stderr,
-                flush=True,
-            )
-            return
-
+    def _load(self):
         try:
-            from llama_cpp import Llama  # type: ignore
-
+            from llama_cpp import Llama
+        except Exception as exc:
+            self.status = "The AI library (llama-cpp-python) is not installed for this Python: " + str(exc)
+            return
+        try:
             self._llm = Llama(
                 model_path=self.model_path,
                 n_ctx=4096,
-                n_threads=os.cpu_count() or 4,
+                n_threads=max(1, os.cpu_count() or 4),
+                n_gpu_layers=-1,
                 verbose=False,
             )
-        except ImportError:
-            print(
-                "[synapse-ai] Warning: llama-cpp-python is not installed. "
-                "Run `pip install llama-cpp-python` to enable AI features.",
-                file=sys.stderr,
-                flush=True,
-            )
-        except Exception as exc:  # noqa: BLE001
-            print(
-                f"[synapse-ai] Warning: failed to load model: {exc}",
-                file=sys.stderr,
-                flush=True,
-            )
+            self.status = os.path.basename(self.model_path)
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            self.status = "The AI model could not be loaded: " + str(exc)
 
     @property
-    def is_ready(self) -> bool:
-        """Returns True if the model is loaded and ready for inference."""
+    def is_ready(self):
         return self._llm is not None
 
-    def generate(self, prompt: str, max_tokens: int = 256, stop: Optional[list[str]] = None) -> str:
-        """
-        Generate text from a prompt. Falls back to stub if model is unavailable.
-        """
+    def chat(self, system, user, max_tokens=160):
         if self._llm is None:
-            return self._stub_generate(prompt)
-
-        stop_tokens = stop or ["\n", "```", "User:", "Assistant:"]
-        result = self._llm(
-            prompt,
+            raise RuntimeError(self.status or "No AI model is loaded.")
+        result = self._llm.create_chat_completion(
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            temperature=0.0,
             max_tokens=max_tokens,
-            stop=stop_tokens,
-            echo=False,
         )
-        text: str = result["choices"][0]["text"].strip()
-        return text
+        content = result["choices"][0]["message"].get("content") or ""
+        return content.strip()
 
-    def translate_to_command(self, natural_language: str, cwd: str = "") -> str:
-        """
-        Translate a natural language instruction to a shell command.
-        Returns just the shell command string.
-        """
-        cwd_hint = f"\nCurrent directory: {cwd}" if cwd else ""
-        prompt = (
-            "You are a shell command translator. Given a plain English instruction, "
-            "output ONLY the exact shell command to execute it. No explanation, no markdown. "
-            "Just the raw shell command on a single line.\n"
-            f"Instruction: {natural_language}{cwd_hint}\n"
-            "Shell command:"
+    def answer(self, question, context=""):
+        if self._llm is None:
+            return "No AI model is loaded, so Synapse cannot answer questions yet. " + self.status
+        system = (
+            "You are Synapse, a helpful assistant inside a terminal. "
+            "Answer briefly and plainly, using the session context when it helps."
         )
-        return self.generate(prompt, max_tokens=128, stop=["\n", "Instruction:", "Shell command:"])
-
-    def answer_query(self, question: str, context: str = "") -> str:
-        """
-        Answer a question about terminal session context.
-        """
-        context_block = f"\nRecent session context:\n{context}\n" if context else ""
-        prompt = (
-            "You are Synapse, a helpful AI terminal assistant. "
-            "Answer the following question concisely based on the session context.{context_block}"
-            f"\nQuestion: {question}\nAnswer:"
-        ).format(context_block=context_block)
-        return self.generate(prompt, max_tokens=256, stop=["Question:", "User:"])
-
-    def query(self, question: str, context: str = "") -> str:
-        """Public alias for answer_query."""
-        return self.answer_query(question=question, context=context)
-
-    def _stub_generate(self, prompt: str) -> str:
-        """
-        Fallback generation when the model is not available.
-        Returns a helpful message so the user knows AI is in stub mode.
-        """
-        return (
-            "[AI stub mode] Model not loaded. "
-            "Place a GGUF model at the configured path and restart Synapse."
-        )
+        user = question
+        if context:
+            user = "Recent session context:\n" + context + "\n\nQuestion: " + question
+        return self.chat(system, user, max_tokens=256)

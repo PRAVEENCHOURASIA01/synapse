@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -40,7 +43,13 @@ const (
 	aiLimit     = 500
 )
 
-type aiResponseMsg struct{ msg ai.Message }
+type aiMsg struct {
+	bridge *ai.Bridge
+	msg    ai.Message
+	closed bool
+}
+
+const previewHint = "  Type y and press Enter to run it, e to change it first, or n to cancel."
 
 // ── Styles ────────────────────────────────────────────────────────────────────
 
@@ -74,6 +83,9 @@ type AppModel struct {
 	aiBridge  *ai.Bridge
 	aiSession *ai.Session
 	aiEnabled bool
+	aiReady   bool
+	aiModel   bool
+	aiPending int
 
 	out   *outputLog
 	aiLog *outputLog
@@ -82,7 +94,7 @@ type AppModel struct {
 	stopping      bool
 	quitHintShown bool
 
-	pendingPreview string // NL command awaiting y/n confirmation
+	pendingPreview string
 
 	width  int
 	height int
@@ -169,27 +181,11 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "down":
 			m.termVP.LineDown(1)
 			return m, nil
-		}
-
-		// ── Pending NL command confirmation ───────────────────────────────────
-		if m.pendingPreview != "" {
-			switch msg.String() {
-			case "y", "Y":
-				cmd := m.pendingPreview
-				m.pendingPreview = ""
-				m.addOutput(cmdEchoStyle.Render("$ " + cmd))
-				return m, m.runCommand(cmd)
-			case "n", "N":
-				m.addOutput(dimStyle.Render("  cancelled."))
-				m.pendingPreview = ""
-				return m, nil
-			case "enter":
-				// Put preview into input for editing.
-				m.input.SetValue(m.pendingPreview)
-				m.pendingPreview = ""
+		case "esc":
+			if m.pendingPreview != "" {
+				m.cancelPreview()
 				return m, nil
 			}
-			return m, nil
 		}
 
 		if msg.String() == "enter" {
@@ -214,31 +210,18 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.finishTerminal(msg.run, msg.err)
 		return m, tea.EnableMouseCellMotion
 
-	// ── AI messages ────────────────────────────────────────────────────────────
-	case aiResponseMsg:
-		switch msg.msg.Type {
-		case "command_preview":
-			m.pendingPreview = msg.msg.Data
-			m.addAIOutput(previewStyle.Render("  ❯ " + msg.msg.Data))
-			m.addAIOutput(hintStyle.Render("  [y] run  [n] cancel  [enter] edit"))
-			m.addOutput(previewStyle.Render("AI suggests: " + msg.msg.Data))
-			m.addOutput(hintStyle.Render("  [y] run  [n] cancel  [enter] edit"))
-		case "response":
-			m.addAIOutput(aiOutputStyle.Render("  " + msg.msg.Data))
-			if m.aiEnabled {
-				return m, m.listenAI()
-			}
-		case "suggestion":
-			m.addAIOutput(previewStyle.Render("  💡 " + msg.msg.Data))
-			if m.aiEnabled {
-				return m, m.listenAI()
-			}
-		case "pong":
-			if m.aiEnabled {
-				return m, m.listenAI()
-			}
+	case aiMsg:
+		if msg.bridge == nil || msg.bridge != m.aiBridge {
+			return m, nil
 		}
-		m.syncAIViewport()
+		if msg.closed {
+			m.aiStopped("it closed without saying why")
+			return m, nil
+		}
+		m.handleAI(msg.msg)
+		if m.aiBridge == msg.bridge {
+			return m, listenAI(msg.bridge)
+		}
 		return m, nil
 
 	case errMsg:
@@ -322,9 +305,19 @@ func (m AppModel) statusBar() string {
 	base := statusBarStyle
 	aiText := "AI off"
 	aiStyle := base
-	if m.aiEnabled {
+	switch {
+	case m.aiBridge != nil && !m.aiReady:
+		aiText = "AI loading…"
+		aiStyle = base.Foreground(lipgloss.Color("#FFD700"))
+	case m.aiBridge != nil && m.aiModel:
 		aiText = "AI on"
 		aiStyle = base.Foreground(lipgloss.Color("#00FF88"))
+	case m.aiBridge != nil:
+		aiText = "AI: no model"
+		aiStyle = base.Foreground(lipgloss.Color("#FFD700"))
+	case m.aiEnabled:
+		aiText = "AI stopped"
+		aiStyle = base.Foreground(lipgloss.Color("#FF5555"))
 	}
 	right := "PgUp/PgDn scroll · Ctrl+Q quit"
 	rightStyle := base.Foreground(lipgloss.Color("#888888"))
@@ -333,7 +326,10 @@ func (m AppModel) statusBar() string {
 		right = "running… Ctrl+C stops it"
 		rightStyle = base.Foreground(lipgloss.Color("#FFD700"))
 	case m.pendingPreview != "":
-		right = "[y] run  [n] cancel  [enter] edit"
+		right = "y+Enter runs · e edits · Esc cancels"
+		rightStyle = base.Foreground(lipgloss.Color("#FFD700"))
+	case m.aiPending != 0:
+		right = "AI is thinking… Ctrl+C cancels"
 		rightStyle = base.Foreground(lipgloss.Color("#FFD700"))
 	}
 	dir := displayPath(m.executor.WorkDir())
@@ -467,7 +463,8 @@ func (m *AppModel) quit() tea.Cmd {
 		m.running = nil
 	}
 	if m.aiBridge != nil {
-		m.aiBridge.Stop()
+		m.aiBridge.StopWithin(time.Second)
+		m.aiBridge = nil
 	}
 	return tea.Quit
 }
@@ -485,6 +482,15 @@ func (m *AppModel) interrupt() tea.Cmd {
 		m.input.SetValue("")
 		return nil
 	}
+	if m.pendingPreview != "" {
+		m.cancelPreview()
+		return nil
+	}
+	if m.aiPending != 0 {
+		m.aiPending = 0
+		m.addOutput(dimStyle.Render("  stopped waiting for the AI"))
+		return nil
+	}
 	if !m.quitHintShown {
 		m.quitHintShown = true
 		m.addOutput(hintStyle.Render("  Nothing is running. Press Ctrl+Q to quit Synapse."))
@@ -495,6 +501,9 @@ func (m *AppModel) interrupt() tea.Cmd {
 func (m *AppModel) submit() tea.Cmd {
 	raw := strings.TrimSpace(m.input.Value())
 	if raw == "" {
+		if m.pendingPreview != "" {
+			m.addOutput(hintStyle.Render(previewHint))
+		}
 		return nil
 	}
 	if m.running != nil {
@@ -503,6 +512,22 @@ func (m *AppModel) submit() tea.Cmd {
 	}
 	m.input.SetValue("")
 	m.quitHintShown = false
+
+	if m.pendingPreview != "" {
+		preview := m.pendingPreview
+		m.pendingPreview = ""
+		switch strings.ToLower(raw) {
+		case "y", "yes":
+			return m.runCommand(preview)
+		case "e", "edit":
+			m.input.SetValue(preview)
+			m.input.CursorEnd()
+			return nil
+		case "n", "no":
+			m.addOutput(dimStyle.Render("  cancelled"))
+			return nil
+		}
+	}
 
 	switch strings.ToLower(raw) {
 	case "open my ai":
@@ -523,9 +548,8 @@ func (m *AppModel) submit() tea.Cmd {
 		m.aiSession.RecordCommand(raw)
 	}
 
-	if m.aiEnabled && m.aiBridge != nil && looksLikeNaturalLanguage(raw) {
-		m.addOutput(dimStyle.Render("  AI: translating..."))
-		return m.aiTranslate(raw)
+	if m.aiEnabled && looksLikeNaturalLanguage(raw, m.shellKind()) {
+		return m.askAI(raw)
 	}
 
 	return m.runCommand(raw)
@@ -590,10 +614,10 @@ func (m *AppModel) finishCommand(res *terminal.Result) {
 			m.addOutput(hintStyle.Render("  This command wanted to ask you something, but Synapse cannot pass your typing to it. Run it in your usual terminal app instead."))
 		}
 	}
-	if m.aiEnabled && m.aiSession != nil && m.aiBridge != nil {
-		bridge := m.aiBridge
-		data := res.Command + "\n" + res.Tail
-		go bridge.Send(ai.Message{Type: "command", Data: data}) //nolint
+	if m.aiBridge != nil {
+		m.aiBridge.Send(ai.Message{Type: "command", Data: res.Command + "\n" + res.Tail})
+	} else if res.ExitCode != 0 && !res.Canceled && looksLikeNaturalLanguage(res.Command, m.shellKind()) {
+		m.addOutput(hintStyle.Render("  To have Synapse turn plain English into a command, type `open my ai` first."))
 	}
 }
 
@@ -614,84 +638,168 @@ func wantedKeyboard(tail string) bool {
 	return false
 }
 
-// ── AI control ────────────────────────────────────────────────────────────────
+func (m *AppModel) shellKind() terminal.Kind {
+	if sh := m.executor.Shell(); sh != nil {
+		return sh.Kind
+	}
+	return terminal.KindPOSIX
+}
+
+func listenAI(b *ai.Bridge) tea.Cmd {
+	return func() tea.Msg {
+		msg, ok := <-b.Messages()
+		return aiMsg{bridge: b, msg: msg, closed: !ok}
+	}
+}
 
 func (m *AppModel) openAI() tea.Cmd {
-	if !m.cfg.AIEnabled {
-		m.addOutput(errorStyle.Render("AI is disabled. Edit ~/.synapse/config.json to enable."))
+	if m.aiBridge != nil {
+		m.addOutput(dimStyle.Render("  The AI is already open."))
 		return nil
 	}
-	if m.aiEnabled {
-		m.addOutput(dimStyle.Render("AI is already open."))
+	if !m.cfg.AIEnabled {
+		m.addOutput(errorStyle.Render("  The AI is turned off in your Synapse settings (~/.synapse/config.json)."))
 		return nil
 	}
 	bridge, err := ai.NewBridge(m.cfg)
 	if err != nil {
-		m.addOutput(errorStyle.Render("Failed to start AI: " + err.Error()))
+		m.addOutput(errorStyle.Render("  Could not start the AI: " + err.Error()))
+		if errors.Is(err, ai.ErrNoPython) {
+			m.addOutput(hintStyle.Render("  " + pythonHelp()))
+		}
 		return nil
 	}
 	m.aiBridge = bridge
-	m.aiSession = ai.NewSession()
-	m.aiEnabled = true
-	m.addAIOutput(aiOutputStyle.Render("  Synapse AI ready."))
-	m.addAIOutput(dimStyle.Render("  Type natural language or ask questions."))
-	m.addOutput(aiOutputStyle.Render("AI assistant opened. →"))
-	m.recalcViewports()
-	return m.listenAI()
+	m.aiReady = false
+	m.aiModel = false
+	m.aiPending = 0
+	if m.aiSession == nil {
+		m.aiSession = ai.NewSession()
+	}
+	if !m.aiEnabled {
+		m.aiEnabled = true
+		m.recalcViewports()
+	}
+	m.addAIOutput(aiOutputStyle.Render("  Starting the AI…"))
+	m.addOutput(aiOutputStyle.Render("  AI assistant opened →"))
+	return listenAI(bridge)
+}
+
+func pythonHelp() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "Install Python 3.12 from https://www.python.org/downloads/ , then type `open my ai` again."
+	case "windows":
+		return "Install Python 3.12 from https://www.python.org/downloads/ (tick \"Add python.exe to PATH\"), then type `open my ai` again."
+	default:
+		return "Install Python 3.10 or newer with your package manager (for example: sudo apt install python3 python3-venv), then type `open my ai` again."
+	}
 }
 
 func (m *AppModel) closeAI() tea.Cmd {
 	if !m.aiEnabled {
-		m.addOutput(dimStyle.Render("AI is not open."))
+		m.addOutput(dimStyle.Render("  The AI is not open."))
 		return nil
 	}
-	if m.aiBridge != nil {
-		m.aiBridge.Stop()
-		m.aiBridge = nil
+	if bridge := m.aiBridge; bridge != nil {
+		go bridge.Stop()
 	}
+	m.aiBridge = nil
 	m.aiSession = nil
 	m.aiEnabled = false
+	m.aiReady = false
+	m.aiModel = false
+	m.aiPending = 0
+	m.pendingPreview = ""
 	m.aiLog.clear()
-	m.addOutput(dimStyle.Render("AI assistant closed."))
+	m.addOutput(dimStyle.Render("  AI assistant closed."))
 	m.recalcViewports()
 	return nil
 }
 
-func (m *AppModel) aiTranslate(text string) tea.Cmd {
-	bridge := m.aiBridge
-	return func() tea.Msg {
-		msg, err := bridge.Translate(text)
-		if err != nil {
-			return errMsg{err}
+func (m *AppModel) askAI(text string) tea.Cmd {
+	m.addOutput(cmdEchoStyle.Render("» " + text))
+	if m.aiBridge == nil {
+		m.addOutput(hintStyle.Render("  The AI is not running. Type `open my ai` to start it again."))
+		return nil
+	}
+	shell := ""
+	if sh := m.executor.Shell(); sh != nil {
+		shell = sh.Path
+	}
+	id, err := m.aiBridge.Request(ai.Message{Type: "translate", Data: text, Cwd: m.executor.WorkDir(), Shell: shell, OS: runtime.GOOS})
+	if err != nil {
+		m.addOutput(errorStyle.Render("  AI: " + err.Error()))
+		return nil
+	}
+	m.aiPending = id
+	m.addAIOutput(cmdEchoStyle.Render("  » " + text))
+	if m.aiReady {
+		m.addOutput(dimStyle.Render("  AI: working out the command…"))
+	} else {
+		m.addOutput(dimStyle.Render("  AI: still loading; it will answer as soon as it is ready…"))
+	}
+	return nil
+}
+
+func (m *AppModel) handleAI(msg ai.Message) {
+	switch msg.Type {
+	case "loading":
+		if m.cfg.ModelPath != "" {
+			m.addAIOutput(dimStyle.Render("  Loading the AI model. This can take a minute…"))
 		}
-		return aiResponseMsg{msg}
+	case "ready":
+		m.aiReady = true
+		m.aiModel = msg.Model
+		if msg.Model {
+			m.addAIOutput(aiOutputStyle.Render("  AI ready (" + msg.Data + ")."))
+		} else {
+			m.addAIOutput(errorStyle.Render("  " + msg.Data))
+			m.addAIOutput(dimStyle.Render("  Without a model Synapse only understands a few fixed phrases."))
+		}
+		m.addAIOutput(dimStyle.Render("  Type what you want in plain English, for example: find all python files here"))
+	case "command_preview":
+		if msg.ID == 0 || msg.ID != m.aiPending {
+			return
+		}
+		m.aiPending = 0
+		m.pendingPreview = msg.Data
+		m.addAIOutput(previewStyle.Render("  ❯ " + msg.Data))
+		m.addOutput(previewStyle.Render("  AI suggests: " + msg.Data))
+		m.addOutput(hintStyle.Render(previewHint))
+	case "error":
+		if msg.ID != 0 {
+			if msg.ID != m.aiPending {
+				return
+			}
+			m.aiPending = 0
+			m.addOutput(errorStyle.Render("  AI: " + msg.Data))
+		}
+		m.addAIOutput(errorStyle.Render("  " + msg.Data))
+	case "response":
+		m.addAIOutput(aiOutputStyle.Render("  " + msg.Data))
+	case "suggestion":
+		m.addAIOutput(previewStyle.Render("  💡 " + msg.Data))
+	case "exited":
+		m.aiStopped(msg.Data)
 	}
 }
 
-func (m *AppModel) listenAI() tea.Cmd {
-	bridge := m.aiBridge
-	return func() tea.Msg {
-		msg, err := bridge.Receive()
-		if err != nil {
-			return errMsg{err}
-		}
-		return aiResponseMsg{msg}
+func (m *AppModel) aiStopped(reason string) {
+	m.aiBridge = nil
+	m.aiReady = false
+	m.aiModel = false
+	m.aiPending = 0
+	text := "The AI stopped: " + reason
+	m.addAIOutput(errorStyle.Render("  " + text))
+	if logPath := ai.LogPath(); logPath != "" {
+		m.addAIOutput(dimStyle.Render("  Details are saved in " + displayPath(logPath)))
 	}
+	m.addOutput(errorStyle.Render("  " + text))
+	m.addOutput(hintStyle.Render("  Type `open my ai` to start it again."))
 }
 
-// ── Utilities ─────────────────────────────────────────────────────────────────
-
-func looksLikeNaturalLanguage(s string) bool {
-	lower := strings.ToLower(strings.TrimSpace(s))
-	for _, prefix := range []string{
-		"show me", "find all", "move all", "copy all", "delete all",
-		"list all", "create a", "rename all", "compress all",
-		"what", "how many", "how do", "can you", "please",
-		"shift all", "sort all",
-	} {
-		if strings.HasPrefix(lower, prefix) {
-			return true
-		}
-	}
-	return false
+func (m *AppModel) cancelPreview() {
+	m.pendingPreview = ""
+	m.addOutput(dimStyle.Render("  cancelled"))
 }
