@@ -201,3 +201,16 @@ func TestIllegalInstructionIsRecognised(t *testing.T) {
 		t.Fatal("only a process exit counts")
 	}
 }
+
+func TestUnsupportedProcessorMessage(t *testing.T) {
+	intel := unsupportedProcessorMessage("amd64")
+	arm := unsupportedProcessorMessage("arm64")
+	if !strings.Contains(intel, "AVX2") || strings.Contains(arm, "AVX2") {
+		t.Fatalf("AVX2 belongs only in the Intel/AMD message:\n%s\n%s", intel, arm)
+	}
+	for _, msg := range []string{intel, arm} {
+		if !strings.Contains(msg, "skip the AI") {
+			t.Fatalf("the message should say how to carry on: %s", msg)
+		}
+	}
+}

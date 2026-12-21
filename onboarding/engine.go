@@ -125,7 +125,7 @@ func InstallEngine(ctx context.Context, report func(string)) error {
 		return nil
 	case engineUnsupportedCPU:
 		log.say("The AI engine stopped with an illegal instruction error on this processor.")
-		return &SetupError{Message: "The AI engine does not run on this computer's processor: it needs one with AVX2, which most computers made since 2015 have. You can still use Synapse without the AI."}
+		return &SetupError{Message: unsupportedProcessorMessage(runtime.GOARCH)}
 	default:
 		return &SetupError{Message: "The AI engine was installed but does not start." + detailsHint()}
 	}
@@ -184,6 +184,14 @@ func checkEngine(ctx context.Context, py string) engineState {
 	default:
 		return engineMissing
 	}
+}
+
+func unsupportedProcessorMessage(goarch string) string {
+	need := "a newer processor"
+	if goarch == "amd64" || goarch == "386" {
+		need = "a processor with AVX2, which most computers made since 2015 have"
+	}
+	return "The ready-made AI engine does not run on this computer's processor: it needs " + need + ". Press s to skip the AI; everything else in Synapse works without it."
 }
 
 func illegalInstruction(err error) bool {
