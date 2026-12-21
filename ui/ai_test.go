@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,9 +42,24 @@ func newAIApp(t *testing.T) (AppModel, string) {
 		t.Fatal(err)
 	}
 	m, _ = update(t, m, tea.WindowSizeMsg{Width: 140, Height: 30})
+	var mu sync.Mutex
+	var bridges []*ai.Bridge
+	newBridge = func(cfg *config.Config) (*ai.Bridge, error) {
+		b, err := ai.NewBridge(cfg)
+		if b != nil {
+			mu.Lock()
+			bridges = append(bridges, b)
+			mu.Unlock()
+		}
+		return b, err
+	}
 	t.Cleanup(func() {
-		if m.aiBridge != nil {
-			m.aiBridge.Stop()
+		newBridge = ai.NewBridge
+		mu.Lock()
+		defer mu.Unlock()
+		for _, b := range bridges {
+			b.StopWithin(5 * time.Second)
+			<-b.Done()
 		}
 	})
 	return m, work

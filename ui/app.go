@@ -654,6 +654,8 @@ func listenAI(b *ai.Bridge) tea.Cmd {
 	}
 }
 
+var newBridge = ai.NewBridge
+
 func (m *AppModel) openAI() tea.Cmd {
 	if m.aiBridge != nil {
 		m.addOutput(dimStyle.Render("  The AI is already open."))
@@ -664,7 +666,7 @@ func (m *AppModel) openAI() tea.Cmd {
 		m.addOutput(hintStyle.Render("  " + setupHint))
 		return nil
 	}
-	bridge, err := ai.NewBridge(m.cfg)
+	bridge, err := newBridge(m.cfg)
 	if err != nil {
 		m.addOutput(errorStyle.Render("  Could not start the AI: " + err.Error()))
 		if errors.Is(err, ai.ErrNoPython) {
