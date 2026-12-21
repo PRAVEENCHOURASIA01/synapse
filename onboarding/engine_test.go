@@ -9,8 +9,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/synapse-terminal/synapse/ai"
+	"github.com/synapse-terminal/synapse/config"
 )
 
 func TestWheelIndex(t *testing.T) {
@@ -101,6 +103,61 @@ func TestInstallEngineForReal(t *testing.T) {
 	}
 	if os.Getenv("SYNAPSE_KEEP_VENV") != "" {
 		t.Logf("venv python: %s", py)
+	}
+	runTinyModel(t, home)
+}
+
+func runTinyModel(t *testing.T, home string) {
+	model := filepath.Join(home, ".synapse", "models", "stories260K.gguf")
+	spec := DownloadSpec{
+		URL:    "https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf",
+		Dest:   model,
+		Size:   1185376,
+		SHA256: "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d",
+	}
+	if err := Download(context.Background(), spec, nil); err != nil {
+		t.Fatalf("downloading the test model: %v", err)
+	}
+	bridge, err := ai.NewBridge(&config.Config{AIEnabled: true, ModelPath: model})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Stop()
+	next := func() ai.Message {
+		select {
+		case msg, ok := <-bridge.Messages():
+			if !ok {
+				t.Fatalf("the engine closed; stderr:\n%s", bridge.StderrTail())
+			}
+			return msg
+		case <-time.After(3 * time.Minute):
+			t.Fatalf("no answer from the engine; stderr:\n%s", bridge.StderrTail())
+		}
+		return ai.Message{}
+	}
+	if msg := next(); msg.Type != "loading" {
+		t.Fatalf("first message %+v", msg)
+	}
+	if msg := next(); msg.Type != "ready" || !msg.Model {
+		t.Fatalf("the model did not load: %+v; stderr:\n%s", msg, bridge.StderrTail())
+	}
+	shell := "/bin/sh"
+	if runtime.GOOS == "windows" {
+		shell = "powershell"
+	}
+	id, err := bridge.Request(ai.Message{Type: "translate", Data: "find all python files here", Cwd: home, Shell: shell, OS: runtime.GOOS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg := next(); msg.ID != id || (msg.Type != "command_preview" && msg.Type != "error") || msg.Data == "" {
+		t.Fatalf("translate reply %+v", msg)
+	}
+	id, err = bridge.Request(ai.Message{Type: "query", Data: "What is a terminal?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg := next(); msg.ID != id || msg.Type != "response" {
+		t.Fatalf("query reply %+v", msg)
 	}
 }
 

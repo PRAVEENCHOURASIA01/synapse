@@ -7,6 +7,7 @@ require (
 	github.com/charmbracelet/bubbletea v0.26.6
 	github.com/charmbracelet/lipgloss v0.12.1
 	github.com/charmbracelet/x/ansi v0.1.4
+	github.com/creack/pty v1.1.24
 	github.com/mattn/go-runewidth v0.0.16
 	golang.org/x/sys v0.22.0
 )
