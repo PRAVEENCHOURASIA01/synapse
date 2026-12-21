@@ -395,6 +395,9 @@ func (t *TerminalRun) Run() error {
 	t.cmd.Stdin = t.stdin
 	t.cmd.Stdout = t.stdout
 	t.cmd.Stderr = t.stderr
+	if t.pause && t.stdout != nil {
+		fmt.Fprintf(t.stdout, "\r\n[Synapse] %s\r\n", t.Command)
+	}
 	start := time.Now()
 	err := t.cmd.Run()
 	t.Duration = time.Since(start)
@@ -408,7 +411,13 @@ func (t *TerminalRun) Run() error {
 		}
 	}
 	if t.pause && t.stdout != nil && t.stdin != nil {
-		fmt.Fprintf(t.stdout, "\r\n[Synapse] Finished with exit code %d. Press Enter to return to Synapse...", t.ExitCode)
+		if t.Err != nil {
+			fmt.Fprintf(t.stdout, "\r\n[Synapse] Could not run it: %v. Press Enter to go back to Synapse...", t.Err)
+		} else if t.ExitCode != 0 {
+			fmt.Fprintf(t.stdout, "\r\n[Synapse] Finished with exit code %d. Press Enter to go back to Synapse...", t.ExitCode)
+		} else {
+			fmt.Fprint(t.stdout, "\r\n[Synapse] Done. Press Enter to go back to Synapse...")
+		}
 		readUntilNewline(t.stdin)
 	}
 	return nil

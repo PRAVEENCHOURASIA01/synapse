@@ -28,6 +28,11 @@ type procDoneMsg struct {
 	result *terminal.Result
 }
 
+type terminalDoneMsg struct {
+	run *terminal.TerminalRun
+	err error
+}
+
 const (
 	outputLimit = 5000
 	aiLimit     = 500
@@ -183,6 +188,10 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.finishCommand(msg.result)
 		return m, nil
+
+	case terminalDoneMsg:
+		m.finishTerminal(msg.run, msg.err)
+		return m, tea.EnableMouseCellMotion
 
 	// ── AI messages ────────────────────────────────────────────────────────────
 	case aiResponseMsg:
@@ -443,9 +452,10 @@ func (m *AppModel) submit() tea.Cmd {
 
 func (m *AppModel) runCommand(command string) tea.Cmd {
 	m.addOutput(cmdEchoStyle.Render("$ " + command))
-	if sh := m.executor.Shell(); sh != nil && terminal.NeedsTerminal(command, sh.Kind) != terminal.NoTerminal {
-		m.addOutput(errorStyle.Render("  This program needs the full terminal screen, which Synapse cannot give it yet."))
-		return nil
+	if sh := m.executor.Shell(); sh != nil {
+		if need := terminal.NeedsTerminal(command, sh.Kind); need != terminal.NoTerminal {
+			return m.runInTerminal(command, need)
+		}
 	}
 	p, err := m.executor.Start(command)
 	if err != nil {
@@ -458,6 +468,31 @@ func (m *AppModel) runCommand(command string) tea.Cmd {
 	m.running = p
 	m.stopping = false
 	return waitProc(p)
+}
+
+func (m *AppModel) runInTerminal(command string, need terminal.TerminalNeed) tea.Cmd {
+	run, err := m.executor.Terminal(command, need.Pause())
+	if err != nil {
+		m.addOutput(errorStyle.Render("  Could not run the command: " + err.Error()))
+		return nil
+	}
+	m.addOutput(dimStyle.Render("  opened in the full terminal; Synapse comes back when it closes"))
+	return tea.Exec(run, func(err error) tea.Msg {
+		return terminalDoneMsg{run: run, err: err}
+	})
+}
+
+func (m *AppModel) finishTerminal(run *terminal.TerminalRun, err error) {
+	switch {
+	case err != nil:
+		m.addOutput(errorStyle.Render("  Synapse could not get the screen back cleanly: " + err.Error()))
+	case run.Err != nil:
+		m.addOutput(errorStyle.Render("  Could not run the command: " + run.Err.Error()))
+	case run.ExitCode != 0:
+		m.addOutput(dimStyle.Render(fmt.Sprintf("  exit %d", run.ExitCode)))
+	default:
+		m.addOutput(dimStyle.Render("  done"))
+	}
 }
 
 func (m *AppModel) finishCommand(res *terminal.Result) {
