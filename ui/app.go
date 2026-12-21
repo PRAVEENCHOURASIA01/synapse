@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/synapse-terminal/synapse/ai"
 	"github.com/synapse-terminal/synapse/config"
 	"github.com/synapse-terminal/synapse/terminal"
@@ -90,10 +92,10 @@ type AppModel struct {
 // NewAppModel creates the main application model.
 func NewAppModel(cfg *config.Config) *AppModel {
 	ti := textinput.New()
+	ti.Prompt = ""
 	ti.Placeholder = "enter command or ask AI..."
 	ti.Focus()
-	ti.CharLimit = 512
-	// Disable the cursor blink so Ctrl combinations aren't swallowed.
+	ti.CharLimit = 8192
 	ti.Cursor.Blink = false
 
 	shell, err := terminal.Detect()
@@ -101,6 +103,8 @@ func NewAppModel(cfg *config.Config) *AppModel {
 	m := &AppModel{
 		cfg:      cfg,
 		input:    ti,
+		termVP:   newScrollView(),
+		aiVP:     newScrollView(),
 		executor: terminal.NewExecutor(shell),
 		out:      newOutputLog(outputLimit),
 		aiLog:    newOutputLog(aiLimit),
@@ -131,22 +135,39 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
-		// ── Global shortcuts (checked before anything else) ────────────────────
+		if parts := splitKeyBurst(msg); parts != nil {
+			var model tea.Model = m
+			var cmds []tea.Cmd
+			for _, part := range parts {
+				var cmd tea.Cmd
+				model, cmd = model.Update(part)
+				cmds = append(cmds, cmd)
+			}
+			return model, tea.Batch(cmds...)
+		}
+
 		switch msg.String() {
 		case "ctrl+q":
 			return m, m.quit()
-
 		case "ctrl+c":
 			return m, m.interrupt()
-
 		case "ctrl+o":
-			// Scroll terminal output up.
 			m.termVP.LineUp(5)
 			return m, nil
-
 		case "ctrl+p":
-			// Scroll terminal output down.
 			m.termVP.LineDown(5)
+			return m, nil
+		case "pgup":
+			m.termVP.ViewUp()
+			return m, nil
+		case "pgdown":
+			m.termVP.ViewDown()
+			return m, nil
+		case "up":
+			m.termVP.LineUp(1)
+			return m, nil
+		case "down":
+			m.termVP.LineDown(1)
 			return m, nil
 		}
 
@@ -223,20 +244,40 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case errMsg:
 		m.addOutput(errorStyle.Render("error: " + msg.err.Error()))
 		return m, nil
+
+	case tea.MouseMsg:
+		var cmd tea.Cmd
+		if m.aiEnabled && msg.X >= m.termPanelWidth() {
+			m.aiVP, cmd = m.aiVP.Update(msg)
+		} else {
+			m.termVP, cmd = m.termVP.Update(msg)
+		}
+		return m, cmd
 	}
 
-	// Delegate to text input.
 	var inputCmd tea.Cmd
 	m.input, inputCmd = m.input.Update(msg)
 	cmds = append(cmds, inputCmd)
-
-	// Delegate to viewports for mouse scroll support.
-	var tvCmd, avCmd tea.Cmd
-	m.termVP, tvCmd = m.termVP.Update(msg)
-	m.aiVP, avCmd = m.aiVP.Update(msg)
-	cmds = append(cmds, tvCmd, avCmd)
-
 	return m, tea.Batch(cmds...)
+}
+
+func splitKeyBurst(msg tea.KeyMsg) []tea.Msg {
+	if msg.Type != tea.KeyRunes || msg.Paste || len(msg.Runes) < 2 {
+		return nil
+	}
+	parts := make([]tea.Msg, len(msg.Runes))
+	for i, r := range msg.Runes {
+		parts[i] = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}, Alt: msg.Alt}
+	}
+	return parts
+}
+
+func newScrollView() viewport.Model {
+	vp := viewport.New(0, 0)
+	vp.KeyMap = viewport.KeyMap{}
+	vp.MouseWheelEnabled = true
+	vp.MouseWheelDelta = 3
+	return vp
 }
 
 // ── View ──────────────────────────────────────────────────────────────────────
@@ -245,73 +286,113 @@ func (m AppModel) View() string {
 	if !m.ready {
 		return "\n  Loading Synapse...\n"
 	}
+	inputLine := ansi.Truncate(inputPromptStyle.Render("❯ ")+m.input.View(), m.width, "")
+	if m.width < minWidth || m.height < minHeight {
+		note := ansi.Truncate(hintStyle.Render("Make the window bigger to see Synapse's output."), m.width, "")
+		return note + "\n" + inputLine
+	}
 
-	// ── Status bar ─────────────────────────────────────────────────────────────
-	aiStatus := dimStyle.Render("AI off")
+	innerH := m.height - 4
+	var panels string
 	if m.aiEnabled {
-		aiStatus = aiOutputStyle.Render("AI on")
+		leftW := m.termPanelWidth()
+		rightW := m.width - leftW
+		left := termPanelStyle.Width(leftW - 2).Height(innerH).Render(m.termVP.View())
+		right := aiPanelStyle.Width(rightW - 2).Height(innerH).Render(m.aiVP.View())
+		panels = lipgloss.JoinHorizontal(lipgloss.Top, left, right)
+	} else {
+		panels = termPanelStyle.Width(m.width - 2).Height(innerH).Render(m.termVP.View())
 	}
-	var pendingHint string
-	if m.pendingPreview != "" {
-		pendingHint = previewStyle.Render("  [y] run  [n] cancel  [enter] edit")
-	}
-	runHint := ""
-	if m.running != nil {
-		runHint = previewStyle.Render("  running… Ctrl+C stops it")
-	}
-	statusContent := fmt.Sprintf("  %s  %s  │  Ctrl+O/P scroll  Ctrl+Q quit%s%s",
-		aiStatus, dimStyle.Render(m.executor.WorkDir()), runHint, pendingHint)
-	statusBar := statusBarStyle.Width(m.width).Render(statusContent)
-
-	// ── Input line ─────────────────────────────────────────────────────────────
-	prompt := inputPromptStyle.Render("❯ ")
-	inputLine := prompt + m.input.View()
-
-	// ── Panels ─────────────────────────────────────────────────────────────────
-	if m.aiEnabled {
-		// Side-by-side: terminal left, AI right.
-		half := m.width / 2
-		aiW := m.width - half - 2
-
-		termInner := termPanelStyle.Width(half - 2).Height(m.termVP.Height + 2).Render(m.termVP.View())
-		aiInner := aiPanelStyle.Width(aiW - 2).Height(m.aiVP.Height + 2).Render(m.aiVP.View())
-
-		panels := lipgloss.JoinHorizontal(lipgloss.Top, termInner, aiInner)
-		return lipgloss.JoinVertical(lipgloss.Left, panels, statusBar, inputLine)
-	}
-
-	// Single terminal panel.
-	termInner := termPanelStyle.Width(m.width - 2).Height(m.termVP.Height + 2).Render(m.termVP.View())
-	return lipgloss.JoinVertical(lipgloss.Left, termInner, statusBar, inputLine)
+	return panels + "\n" + m.statusBar() + "\n" + inputLine
 }
 
-// ── Layout helpers ────────────────────────────────────────────────────────────
+const (
+	minWidth  = 30
+	minHeight = 8
+)
 
-// recalcViewports sizes the viewports to fit the current terminal dimensions.
-// Reserved rows: 1 status bar + 1 input + 2 border top/bottom = 4 rows.
-func (m *AppModel) recalcViewports() {
-	const reservedRows = 5 // border top + border bottom + status + input + padding
-	const reservedCols = 4 // border left + right + padding
-
-	vpHeight := m.height - reservedRows
-	if vpHeight < 1 {
-		vpHeight = 1
-	}
-
+func (m AppModel) termPanelWidth() int {
 	if m.aiEnabled {
-		half := m.width/2 - reservedCols
-		if half < 1 {
-			half = 1
-		}
-		m.termVP.Width = half
-		m.termVP.Height = vpHeight
-		m.aiVP.Width = m.width - m.width/2 - reservedCols
-		m.aiVP.Height = vpHeight
-	} else {
-		m.termVP.Width = m.width - reservedCols
-		m.termVP.Height = vpHeight
+		return m.width / 2
 	}
-	m.syncViewport()
+	return m.width
+}
+
+func (m AppModel) statusBar() string {
+	base := statusBarStyle
+	aiText := "AI off"
+	aiStyle := base
+	if m.aiEnabled {
+		aiText = "AI on"
+		aiStyle = base.Foreground(lipgloss.Color("#00FF88"))
+	}
+	right := "PgUp/PgDn scroll · Ctrl+Q quit"
+	rightStyle := base.Foreground(lipgloss.Color("#888888"))
+	switch {
+	case m.running != nil:
+		right = "running… Ctrl+C stops it"
+		rightStyle = base.Foreground(lipgloss.Color("#FFD700"))
+	case m.pendingPreview != "":
+		right = "[y] run  [n] cancel  [enter] edit"
+		rightStyle = base.Foreground(lipgloss.Color("#FFD700"))
+	}
+	dir := displayPath(m.executor.WorkDir())
+	room := m.width - 2 - ansi.StringWidth(aiText) - 2 - ansi.StringWidth(right) - 2
+	if room < 8 {
+		right = ""
+		room = m.width - 2 - ansi.StringWidth(aiText) - 2
+	}
+	dir = truncateLeft(dir, room)
+	gap := m.width - 1 - ansi.StringWidth(aiText) - 2 - ansi.StringWidth(dir) - ansi.StringWidth(right) - 1
+	if gap < 0 {
+		gap = 0
+	}
+	bar := base.Render(" ") + aiStyle.Render(aiText) + base.Render("  "+dir+strings.Repeat(" ", gap)) + rightStyle.Render(right) + base.Render(" ")
+	return ansi.Truncate(bar, m.width, "")
+}
+
+func displayPath(dir string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if dir == home {
+			return "~"
+		}
+		if strings.HasPrefix(dir, home+string(os.PathSeparator)) {
+			return "~" + dir[len(home):]
+		}
+	}
+	return dir
+}
+
+func truncateLeft(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if ansi.StringWidth(s) <= width {
+		return s
+	}
+	runes := []rune(s)
+	for len(runes) > 0 && ansi.StringWidth(string(runes))+1 > width {
+		runes = runes[1:]
+	}
+	return "…" + string(runes)
+}
+
+func (m *AppModel) recalcViewports() {
+	innerH := m.height - 4
+	if innerH < 1 {
+		innerH = 1
+	}
+	leftW := m.termPanelWidth()
+	m.termVP.Width = max(1, leftW-2)
+	m.termVP.Height = innerH
+	if m.aiEnabled {
+		m.aiVP.Width = max(1, m.width-leftW-2)
+		m.aiVP.Height = innerH
+	}
+	m.input.Width = max(1, m.width-3)
+	m.out.setWidth(m.termVP.Width)
+	m.termVP.SetContent(m.out.content())
+	m.termVP.GotoBottom()
 	m.syncAIViewport()
 }
 

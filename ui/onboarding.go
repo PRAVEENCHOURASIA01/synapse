@@ -136,7 +136,16 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// ── Keyboard ───────────────────────────────────────────────────────────────
 	case tea.KeyMsg:
-		// Global quit.
+		if parts := splitKeyBurst(msg); parts != nil {
+			var model tea.Model = m
+			var cmds []tea.Cmd
+			for _, part := range parts {
+				var cmd tea.Cmd
+				model, cmd = model.Update(part)
+				cmds = append(cmds, cmd)
+			}
+			return model, tea.Batch(cmds...)
+		}
 		if msg.String() == "ctrl+c" || msg.String() == "ctrl+q" {
 			return m, tea.Quit
 		}
@@ -250,7 +259,9 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// ── Onboarding complete — hand off to app ──────────────────────────────────
 	case onboardingDoneMsg:
-		return NewAppModel(msg.cfg), nil
+		app := NewAppModel(msg.cfg)
+		size := tea.WindowSizeMsg{Width: m.width, Height: m.height}
+		return app, tea.Batch(app.Init(), func() tea.Msg { return size })
 
 	case errMsg:
 		m.err = msg.err.Error()

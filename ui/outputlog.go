@@ -23,8 +23,17 @@ func newOutputLog(limit int) *outputLog {
 }
 
 func (l *outputLog) add(text string) {
+	var partial *logEntry
+	if l.partial && len(l.entries) > 0 {
+		last := l.entries[len(l.entries)-1]
+		partial = &last
+		l.entries = l.entries[:len(l.entries)-1]
+	}
 	for _, line := range strings.Split(text, "\n") {
 		l.entries = append(l.entries, logEntry{text: line, wrapped: wrapLine(line, l.width)})
+	}
+	if partial != nil {
+		l.entries = append(l.entries, *partial)
 	}
 	l.trim()
 }

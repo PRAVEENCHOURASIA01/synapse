@@ -47,7 +47,7 @@ func RenderWelcomeBanner() string {
 func RenderSessionHeader(userName string) string {
 	logo := logoStyle.Render(asciiLogo)
 	greeting := welcomeNameStyle.Render(fmt.Sprintf("  Welcome back, %s.", userName))
-	hint := subtitleStyle.Render("  Type `open my ai` to enable AI assistant  •  Ctrl+B to split panel  •  Ctrl+Q to quit")
+	hint := subtitleStyle.Render("  Type `open my ai` to start the AI assistant  •  Ctrl+C stops a command  •  Ctrl+Q quits")
 	divider := dividerStyle.Render("  " + repeatChar("─", 62))
 	return fmt.Sprintf("%s\n%s\n%s\n%s\n", logo, greeting, hint, divider)
 }
