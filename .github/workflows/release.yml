@@ -80,7 +80,9 @@ jobs:
           mkdir -p "$HOME"
           curl -fsSL http://127.0.0.1:8765/install.sh | SHELL=/bin/bash SYNAPSE_DOWNLOAD_URL=http://127.0.0.1:8765 sh
           "$HOME/.local/bin/synapse" --version
-          cat "$HOME/.bashrc" "$HOME/.bash_profile" 2>/dev/null | grep -F "$HOME/.local/bin"
+          rc="$HOME/.bashrc"
+          if [ "$(uname -s)" = Darwin ]; then rc="$HOME/.bash_profile"; fi
+          grep -F "$HOME/.local/bin" "$rc"
 
       - name: Install on Windows
         if: runner.os == 'Windows'
