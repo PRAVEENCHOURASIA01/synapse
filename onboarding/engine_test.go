@@ -37,6 +37,8 @@ func TestPipErrorMessages(t *testing.T) {
 		"  CMake Error at CMakeLists.txt:3\n  ERROR: Failed building wheel for llama-cpp-python":               "ready-made",
 		"ERROR: Could not find a version that satisfies the requirement llama-cpp-python==0.3.38":              "No AI engine package",
 		"something else entirely": "exit status 1",
+		"zipfile.BadZipFile: Bad CRC-32 for file 'lib/cmake/ggml/ggml-config.cmake'": "arrived damaged",
+		"ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE.":  "arrived damaged",
 	}
 	for out, want := range cases {
 		if got := pipError(out, fail).Error(); !strings.Contains(got, want) {
@@ -84,7 +86,7 @@ func TestInstallEngineForReal(t *testing.T) {
 	venv, _ := ai.VenvDir()
 	py := ai.VenvPython(venv)
 	out, err := exec.Command(py, "-c", "import llama_cpp; print(llama_cpp.__version__)").CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != LlamaCppVersion {
+	if err != nil || strings.TrimSpace(string(out)) != EngineVersion(runtime.GOOS) {
 		t.Fatalf("llama_cpp in the venv: %s %v", out, err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".synapse", "logs", "setup.log")); err != nil {
@@ -172,7 +174,30 @@ func TestRequirementsMatchInstaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "llama-cpp-python=="+LlamaCppVersion) {
-		t.Fatalf("python-ai/requirements.txt does not pin llama-cpp-python %s:\n%s", LlamaCppVersion, data)
+	for _, want := range []string{
+		`llama-cpp-python==` + EngineVersion("darwin") + `; sys_platform != "win32"`,
+		`llama-cpp-python==` + EngineVersion("windows") + `; sys_platform == "win32"`,
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("python-ai/requirements.txt should contain %q:\n%s", want, data)
+		}
+	}
+}
+
+func TestIllegalInstructionIsRecognised(t *testing.T) {
+	crash := exec.Command("sh", "-c", "kill -ILL $$")
+	other := exec.Command("sh", "-c", "exit 3")
+	if runtime.GOOS == "windows" {
+		crash = exec.Command("cmd", "/c", "exit -1073741795")
+		other = exec.Command("cmd", "/c", "exit 3")
+	}
+	if err := crash.Run(); !illegalInstruction(err) {
+		t.Fatalf("a crash with an illegal instruction was not recognised: %v", err)
+	}
+	if err := other.Run(); err == nil || illegalInstruction(err) {
+		t.Fatalf("an ordinary failure was taken for an illegal instruction: %v", err)
+	}
+	if illegalInstruction(errors.New("illegal instruction")) {
+		t.Fatal("only a process exit counts")
 	}
 }

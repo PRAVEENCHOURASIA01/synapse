@@ -1,1 +1,2 @@
-llama-cpp-python==0.3.38
+llama-cpp-python==0.3.38; sys_platform != "win32"
+llama-cpp-python==0.3.36; sys_platform == "win32"

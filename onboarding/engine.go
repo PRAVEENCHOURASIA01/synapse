@@ -18,7 +18,12 @@ import (
 	"github.com/synapse-terminal/synapse/terminal"
 )
 
-const LlamaCppVersion = "0.3.38"
+func EngineVersion(goos string) string {
+	if goos == "windows" {
+		return "0.3.36"
+	}
+	return "0.3.38"
+}
 
 var findBasePython = ai.FindBasePython
 
@@ -96,28 +101,34 @@ func InstallEngine(ctx context.Context, report func(string)) error {
 	if err != nil {
 		return err
 	}
-	if engineImports(ctx, py) {
+	if checkEngine(ctx, py) == engineReady {
 		log.say("The AI engine is already installed.")
 		return nil
 	}
 	if !HasPrebuiltEngine(runtime.GOOS, runtime.GOARCH) {
 		log.say("There is no ready-made AI engine for this computer, so it will be built from source. This can take 10 minutes or more.")
 	}
-	log.say("Installing the AI engine (llama-cpp-python " + LlamaCppVersion + ")…")
+	version := EngineVersion(runtime.GOOS)
+	log.say("Installing the AI engine (llama-cpp-python " + version + ")…")
 	out, err := runLogged(ctx, py, log, "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
 		"--progress-bar", "off", "--prefer-binary", "--extra-index-url", WheelIndex(runtime.GOOS, runtime.GOARCH),
-		"llama-cpp-python=="+LlamaCppVersion)
+		"llama-cpp-python=="+version)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return pipError(out, err)
 	}
-	if !engineImports(ctx, py) {
+	switch checkEngine(ctx, py) {
+	case engineReady:
+		log.say("The AI engine is installed.")
+		return nil
+	case engineUnsupportedCPU:
+		log.say("The AI engine stopped with an illegal instruction error on this processor.")
+		return &SetupError{Message: "The AI engine does not run on this computer's processor: it needs one with AVX2, which most computers made since 2015 have. You can still use Synapse without the AI."}
+	default:
 		return &SetupError{Message: "The AI engine was installed but does not start." + detailsHint()}
 	}
-	log.say("The AI engine is installed.")
-	return nil
 }
 
 func ensureVenv(ctx context.Context, venv string, log *setupLog) (string, error) {
@@ -150,8 +161,37 @@ func ensureVenv(ctx context.Context, venv string, log *setupLog) (string, error)
 	return py, nil
 }
 
-func engineImports(ctx context.Context, py string) bool {
-	return quiet(ctx, 3*time.Minute, py, "-c", "import llama_cpp") == nil
+type engineState int
+
+const (
+	engineMissing engineState = iota
+	engineReady
+	engineOtherVersion
+	engineUnsupportedCPU
+)
+
+func checkEngine(ctx context.Context, py string) engineState {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	out, err := command(ctx, py, "-c", "import llama_cpp; llama_cpp.llama_backend_init(); print(llama_cpp.__version__)").Output()
+	switch {
+	case err == nil && strings.TrimSpace(string(out)) == EngineVersion(runtime.GOOS):
+		return engineReady
+	case err == nil:
+		return engineOtherVersion
+	case illegalInstruction(err):
+		return engineUnsupportedCPU
+	default:
+		return engineMissing
+	}
+}
+
+func illegalInstruction(err error) bool {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return false
+	}
+	return uint32(exitErr.ExitCode()) == 0xC000001D || strings.Contains(exitErr.String(), "illegal instruction")
 }
 
 func quiet(ctx context.Context, limit time.Duration, exe string, args ...string) error {
@@ -242,7 +282,9 @@ func pipError(out string, err error) error {
 		return &SetupError{Message: "Could not download the AI engine. Check that you are connected to the internet, then try again.", Err: err}
 	case containsAny(low, "no space left on device", "not enough space on the disk"):
 		return &SetupError{Message: "There is not enough free disk space to install the AI engine. Free up some space, then try again.", Err: err}
-	case containsAny(low, "cmake", "compiler", "failed building wheel", "failed to build"):
+	case containsAny(low, "badzipfile", "bad crc-32", "bad zipfile", "do not match the hashes", "hashes do not match"):
+		return &SetupError{Message: "The AI engine package arrived damaged. Try again; if it keeps happening, the package on the download server may be broken." + detailsHint(), Err: err}
+	case containsAny(low, "cmake error", "cmake must be installed", "could not find cmake", "cmake not found", "compiler", "failed building wheel", "failed to build"):
 		return &SetupError{Message: buildToolsMessage() + detailsHint(), Err: err}
 	case containsAny(low, "could not find a version that satisfies", "no matching distribution"):
 		return &SetupError{Message: "No AI engine package was found for this computer and Python version." + detailsHint(), Err: err}
