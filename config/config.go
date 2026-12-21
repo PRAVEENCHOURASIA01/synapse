@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"time"
 )
 
@@ -147,43 +144,16 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// DetectRAMGB returns the system RAM in gigabytes.
-// Falls back to 0 on error (callers should handle gracefully).
 func DetectRAMGB() uint64 {
-	switch runtime.GOOS {
-	case "darwin":
-		return detectRAMDarwin()
-	case "linux":
-		return detectRAMLinux()
-	default:
-		return 0
-	}
+	return roundUpGB(totalRAMBytes())
 }
 
-func detectRAMLinux() uint64 {
-	data, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
+func roundUpGB(bytes uint64) uint64 {
+	const gib = 1 << 30
+	if bytes == 0 {
 		return 0
 	}
-	var total uint64
-	_, err = fmt.Sscanf(string(data), "MemTotal: %d kB", &total)
-	if err != nil {
-		return 0
-	}
-	return total / (1024 * 1024)
-}
-
-func detectRAMDarwin() uint64 {
-	out, err := exec.Command("sysctl", "-n", "hw.memsize").Output()
-	if err != nil {
-		return 0
-	}
-	var bytes uint64
-	_, err = fmt.Sscanf(strings.TrimSpace(string(out)), "%d", &bytes)
-	if err != nil {
-		return 0
-	}
-	return bytes / (1024 * 1024 * 1024)
+	return (bytes + gib - 1) / gib
 }
 
 type ModelOption struct {

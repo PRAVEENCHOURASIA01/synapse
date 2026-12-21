@@ -487,7 +487,9 @@ func (m OnboardingModel) View() string {
 			b.WriteString("\n")
 			b.WriteString(dimStyle.Render(fmt.Sprintf("  Model:  %s", m.state.SelectedModel.Name)))
 			b.WriteString("\n")
-			b.WriteString(dimStyle.Render(fmt.Sprintf("  Saved:  ~/.synapse/models/%s", m.state.SelectedModel.Filename)))
+			if path, err := onboarding.ModelPath(m.state.SelectedModel); err == nil {
+				b.WriteString(dimStyle.Render("  Saved:  " + displayPath(path)))
+			}
 		} else {
 			b.WriteString(normalStyle.Render("  AI:     off (to set it up later, run: synapse --setup)"))
 		}

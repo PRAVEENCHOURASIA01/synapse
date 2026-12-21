@@ -4,10 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/synapse-terminal/synapse/config"
@@ -43,7 +41,7 @@ func main() {
 		}
 	}
 
-	signal.Ignore(syscall.SIGTSTP)
+	ignoreStopSignal()
 
 	notice := ""
 	cfg, err := config.Load()
