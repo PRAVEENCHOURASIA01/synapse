@@ -263,3 +263,29 @@ func TestDeletingSuggestionShowsWarning(t *testing.T) {
 		t.Fatalf("preview = %q", m.pendingPreview)
 	}
 }
+
+func TestAnswerTypedBeforeSuggestionArrivesIsNotRun(t *testing.T) {
+	for _, answer := range []string{"y", "yes", "e"} {
+		m := *NewAppModel(&config.Config{UserName: "Tester"})
+		m, _ = update(t, m, tea.WindowSizeMsg{Width: 140, Height: 30})
+		m.aiPending = 3
+		m, _ = submit(t, m, answer)
+		if m.running != nil {
+			t.Fatalf("%q was run as a command while the AI was still thinking", answer)
+		}
+		if m.aiPending != 3 || !strings.Contains(ansi.Strip(m.out.content()), "Wait for its suggestion") {
+			t.Fatalf("%q: no waiting hint:\n%s", answer, ansi.Strip(m.out.content()))
+		}
+		m.handleAI(ai.Message{Type: "command_preview", ID: 3, Data: "ls -t"})
+		if m.pendingPreview != "ls -t" {
+			t.Fatalf("%q: the suggestion that arrived afterwards was lost", answer)
+		}
+	}
+	m := *NewAppModel(&config.Config{UserName: "Tester"})
+	m, _ = update(t, m, tea.WindowSizeMsg{Width: 140, Height: 30})
+	m.aiPending = 4
+	m, _ = submit(t, m, "n")
+	if m.running != nil || m.aiPending != 0 || !strings.Contains(ansi.Strip(m.out.content()), "stopped waiting") {
+		t.Fatalf("n should stop waiting for the AI:\n%s", ansi.Strip(m.out.content()))
+	}
+}

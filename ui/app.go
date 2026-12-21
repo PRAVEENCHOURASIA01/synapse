@@ -531,6 +531,18 @@ func (m *AppModel) submit() tea.Cmd {
 		}
 	}
 
+	if m.aiPending != 0 {
+		switch strings.ToLower(raw) {
+		case "y", "yes", "e", "edit":
+			m.addOutput(hintStyle.Render("  The AI is still working out the command. Wait for its suggestion, then type y."))
+			return nil
+		case "n", "no":
+			m.aiPending = 0
+			m.addOutput(dimStyle.Render("  stopped waiting for the AI"))
+			return nil
+		}
+	}
+
 	switch strings.ToLower(raw) {
 	case "open my ai":
 		return m.openAI()
