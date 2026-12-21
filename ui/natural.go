@@ -23,6 +23,19 @@ var englishStarts = toSet(
 	"delete", "remove", "create", "count", "check", "transfer", "i", "i'd", "i'm", "i've", "let's", "lets",
 )
 
+var englishObjects = toSet(
+	"the", "a", "an", "all", "every", "each", "my", "this", "that", "these", "those", "any", "some",
+	"everything", "anything", "files", "file", "folders", "folder", "directories", "directory",
+	"processes", "process", "lines", "images", "photos", "pictures", "videos", "documents", "downloads",
+	"big", "large", "small", "old", "new", "biggest", "largest", "smallest", "oldest", "newest",
+	"recent", "hidden", "empty", "duplicate", "duplicates",
+)
+
+var textCommands = toSet(
+	"say", "wall", "banner", "figlet", "toilet", "cowsay", "cowthink", "notify-send", "logger",
+	"espeak", "spd-say", "write", "osascript", "lolcat",
+)
+
 var shellBuiltins = toSet(
 	".", ":", "[", "[[", "alias", "bg", "bind", "break", "builtin", "caller", "cd", "command", "compgen",
 	"complete", "continue", "declare", "dirs", "disown", "echo", "enable", "eval", "exec", "exit", "export",
@@ -75,8 +88,20 @@ func looksLikeNaturalLanguage(line string, kind terminal.Kind) bool {
 	if len(words) < 3 {
 		return false
 	}
+	if englishObjects[words[1]] && !textCommands[first] && !hasArgumentLikeWord(words[1:]) {
+		return true
+	}
 	_, err := exec.LookPath(first)
 	return err != nil
+}
+
+func hasArgumentLikeWord(words []string) bool {
+	for _, w := range words {
+		if strings.HasPrefix(w, "-") || strings.ContainsAny(w, "/\\.*?~=:'\"@#%+,[]{}()") {
+			return true
+		}
+	}
+	return false
 }
 
 func isShellWord(word string, kind terminal.Kind) bool {
@@ -87,4 +112,33 @@ func isShellWord(word string, kind terminal.Kind) bool {
 		return powerShellAliases[word] || strings.Contains(word, "-")
 	}
 	return shellBuiltins[word]
+}
+
+const deleteWarning = "  Careful: this command deletes or overwrites files, and that cannot be undone. Check exactly what it will remove before you type y."
+
+var deletingPrograms = toSet(
+	"rm", "rmdir", "unlink", "shred", "srm", "dd", "truncate", "wipefs", "remove-item", "ri", "del", "erase",
+	"rd", "clear-content", "clc", "clear-disk", "format-volume",
+)
+
+func deletesFiles(command string) bool {
+	fields := strings.FieldsFunc(strings.ToLower(command), func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '|' || r == ';' || r == '&' || r == '(' || r == ')' || r == '{' || r == '}' || r == '\'' || r == '"' || r == '`'
+	})
+	for i, f := range fields {
+		name := f
+		if j := strings.LastIndexAny(name, "/\\"); j >= 0 {
+			name = name[j+1:]
+		}
+		name = strings.TrimSuffix(name, ".exe")
+		switch {
+		case deletingPrograms[name], strings.HasPrefix(name, "mkfs"):
+			return true
+		case name == "-delete" || name == "--delete":
+			return true
+		case name == "git" && i+1 < len(fields) && (fields[i+1] == "clean" || fields[i+1] == "reset" && strings.Contains(command, "--hard")):
+			return true
+		}
+	}
+	return false
 }

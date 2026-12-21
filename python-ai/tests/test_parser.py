@@ -121,11 +121,27 @@ def test_model_prompt_names_powershell(cwd):
     assert "PowerShell" in system and "Windows" in system
 
 
-def test_empty_model_answer_falls_back_to_rules(cwd):
-    parser = CommandParser(FakeEngine(reply=""))
+def test_fixed_phrases_do_not_depend_on_the_model(cwd):
+    engine = FakeEngine(reply="find .py")
+    parser = CommandParser(engine)
     assert parser.translate("find all python files here", cwd=str(cwd), shell="/bin/bash", os_name="linux") == "find . -name '*.py'"
-    with pytest.raises(TranslationError):
+    assert engine.prompts == []
+    assert parser.translate("find files bigger than 100 MB", cwd=str(cwd), shell="/bin/bash", os_name="linux") == "find .py"
+    assert len(engine.prompts) == 1
+
+
+def test_empty_model_answer_is_an_error(cwd):
+    parser = CommandParser(FakeEngine(reply=""))
+    with pytest.raises(TranslationError) as info:
         parser.translate("tell me a joke", cwd=str(cwd), shell="/bin/bash", os_name="linux")
+    assert "could not turn that into a command" in str(info.value)
+
+
+def test_prompt_discourages_recursive_deletion(cwd):
+    engine = FakeEngine(reply="rm a.log")
+    CommandParser(engine).translate("remove the old log", cwd=str(cwd), shell="/bin/zsh", os_name="darwin")
+    system, _ = engine.prompts[0]
+    assert "rm -rf" in system and "unless the request clearly asks" in system
 
 
 def test_without_model_unknown_request_is_an_error(cwd):

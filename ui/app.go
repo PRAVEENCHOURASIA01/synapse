@@ -761,6 +761,9 @@ func (m *AppModel) handleAI(msg ai.Message) {
 		m.pendingPreview = msg.Data
 		m.addAIOutput(previewStyle.Render("  ❯ " + msg.Data))
 		m.addOutput(previewStyle.Render("  AI suggests: " + msg.Data))
+		if deletesFiles(msg.Data) {
+			m.addOutput(errorStyle.Render(deleteWarning))
+		}
 		m.addOutput(hintStyle.Render(previewHint))
 	case "error":
 		if msg.ID != 0 {

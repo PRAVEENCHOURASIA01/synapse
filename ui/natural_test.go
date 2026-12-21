@@ -30,6 +30,22 @@ func TestLooksLikeNaturalLanguagePOSIX(t *testing.T) {
 		"./run.sh with three args":                 false,
 		"~/bin/tool a b":                           false,
 		"shift":                                    false,
+		"find files bigger than 100 MB":            true,
+		"find files named report":                  true,
+		"rm all temp files":                        true,
+		"cp all jpg files to pictures":             true,
+		"sort the files by size":                   true,
+		"du the biggest folders here":              true,
+		"find . -name '*.go'":                      false,
+		"find files":                               false,
+		"git add all":                              false,
+		"grep error logs":                          false,
+		"say the build is done":                    false,
+		"echo all done here":                       false,
+		"ls -la all files":                         false,
+		"rm all.txt temp.txt files":                false,
+		"cp the/report.txt backup":                 false,
+		"kill -9 the":                              false,
 	}
 	for line, want := range cases {
 		if got := looksLikeNaturalLanguage(line, terminal.KindPOSIX); got != want {
@@ -51,6 +67,35 @@ func TestLooksLikeNaturalLanguagePowerShell(t *testing.T) {
 	for line, want := range cases {
 		if got := looksLikeNaturalLanguage(line, terminal.KindPowerShell); got != want {
 			t.Errorf("%q: got %v, want %v", line, got, want)
+		}
+	}
+}
+
+func TestDeletesFiles(t *testing.T) {
+	cases := map[string]bool{
+		"rm -rf */*":                           true,
+		"rm *.log":                             true,
+		"find . -name '*.tmp' -delete":         true,
+		"find . -name '*.tmp' -exec rm {} \\;": true,
+		"sudo /bin/rm old.txt":                 true,
+		"Remove-Item -Recurse -Force .\\build": true,
+		"Get-ChildItem *.log | Remove-Item":    true,
+		"del /s *.tmp":                         true,
+		"git clean -fdx":                       true,
+		"git reset --hard HEAD~1":              true,
+		"mkfs.ext4 /dev/sdb1":                  true,
+		"zsh -c 'rm -r build'":                 true,
+		"find . -type f -name \"*.py\"":        false,
+		"ls -lhS":                              false,
+		"git reset HEAD file.txt":              false,
+		"grep -r rmdir .":                      true,
+		"echo firm":                            false,
+		"mv ~/Downloads/*.jpg ~/Pictures/":     false,
+		"Get-ChildItem | Sort-Object Length":   false,
+	}
+	for command, want := range cases {
+		if got := deletesFiles(command); got != want {
+			t.Errorf("%q: got %v, want %v", command, got, want)
 		}
 	}
 }

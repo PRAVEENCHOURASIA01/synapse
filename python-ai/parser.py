@@ -279,7 +279,9 @@ def system_prompt(context):
         "The current folder is " + context.cwd + ". "
         "Reply with the command only, on a single line, with no explanation, no quotes around it and no markdown. "
         "Only use tools that come with " + os_label + " by default unless the request names another tool. "
-        "Do not use sudo unless the request asks for administrator rights."
+        "Do not use sudo unless the request asks for administrator rights. "
+        "Never delete folders or use recursive deletion such as rm -r, rm -rf or Remove-Item -Recurse "
+        "unless the request clearly asks for it."
     )
 
 
@@ -291,17 +293,14 @@ class CommandParser:
         context = Context(cwd, shell, os_name)
         if not text.strip():
             raise TranslationError("Type what you want to do in plain English.")
+        command = apply_rules(text, context)
+        if command:
+            return command
         if self.engine is not None and self.engine.is_ready:
             command = clean_command(self.engine.chat(system_prompt(context), text.strip(), max_tokens=160))
             if command:
                 return command
-            fallback = apply_rules(text, context)
-            if fallback:
-                return fallback
             raise TranslationError("The AI could not turn that into a command. Try saying it another way.")
-        command = apply_rules(text, context)
-        if command:
-            return command
         reason = ""
         if self.engine is not None and self.engine.status:
             reason = " (" + self.engine.status.rstrip(".") + ")"

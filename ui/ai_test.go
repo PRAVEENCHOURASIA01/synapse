@@ -243,3 +243,23 @@ func TestOpenAIWhenTurnedOff(t *testing.T) {
 		t.Fatalf("no explanation:\n%s", ansi.Strip(m.out.content()))
 	}
 }
+
+func TestDeletingSuggestionShowsWarning(t *testing.T) {
+	m := *NewAppModel(&config.Config{UserName: "Tester"})
+	m, _ = update(t, m, tea.WindowSizeMsg{Width: 140, Height: 30})
+	m.aiPending = 7
+	m.handleAI(ai.Message{Type: "command_preview", ID: 7, Data: "rm -rf */*"})
+	out := ansi.Strip(m.out.content())
+	if !strings.Contains(out, "AI suggests: rm -rf */*") || !strings.Contains(out, "Careful: this command deletes") {
+		t.Fatalf("no warning for a deleting command:\n%s", out)
+	}
+	m.aiPending = 8
+	m.handleAI(ai.Message{Type: "command_preview", ID: 8, Data: "ls -lhS"})
+	out = ansi.Strip(m.out.content())
+	if strings.Count(out, "Careful: this command deletes") != 1 {
+		t.Fatalf("a safe command was given a warning:\n%s", out)
+	}
+	if m.pendingPreview != "ls -lhS" {
+		t.Fatalf("preview = %q", m.pendingPreview)
+	}
+}
