@@ -17,8 +17,8 @@ type CommandEntry struct {
 // Session tracks commands and context for the current AI session.
 // It is NOT persisted between Synapse launches.
 type Session struct {
-	mu       sync.RWMutex
-	commands []CommandEntry
+	mu        sync.RWMutex
+	commands  []CommandEntry
 	startedAt time.Time
 }
 
