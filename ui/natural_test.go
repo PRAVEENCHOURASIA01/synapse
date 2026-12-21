@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"os/exec"
 	"testing"
 
 	"github.com/synapse-terminal/synapse/terminal"
@@ -40,7 +41,6 @@ func TestLooksLikeNaturalLanguagePOSIX(t *testing.T) {
 		"find files":                               false,
 		"git add all":                              false,
 		"grep error logs":                          false,
-		"say the build is done":                    false,
 		"echo all done here":                       false,
 		"ls -la all files":                         false,
 		"rm all.txt temp.txt files":                false,
@@ -51,6 +51,9 @@ func TestLooksLikeNaturalLanguagePOSIX(t *testing.T) {
 		if got := looksLikeNaturalLanguage(line, terminal.KindPOSIX); got != want {
 			t.Errorf("%q: got %v, want %v", line, got, want)
 		}
+	}
+	if _, err := exec.LookPath("say"); err == nil && looksLikeNaturalLanguage("say the build is done", terminal.KindPOSIX) {
+		t.Error("say followed by a sentence should stay a command where say is installed")
 	}
 }
 
