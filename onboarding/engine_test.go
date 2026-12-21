@@ -1,0 +1,121 @@
+package onboarding
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/synapse-terminal/synapse/ai"
+)
+
+func TestWheelIndex(t *testing.T) {
+	if !strings.HasSuffix(WheelIndex("darwin", "arm64"), "/metal") {
+		t.Fatal("Apple Silicon should use the Metal build")
+	}
+	for _, p := range [][2]string{{"linux", "amd64"}, {"windows", "amd64"}, {"darwin", "amd64"}, {"linux", "arm64"}} {
+		if !strings.HasSuffix(WheelIndex(p[0], p[1]), "/cpu") {
+			t.Errorf("%v should use the CPU build", p)
+		}
+	}
+	if HasPrebuiltEngine("darwin", "amd64") || !HasPrebuiltEngine("windows", "amd64") {
+		t.Fatal("prebuilt engine table is wrong")
+	}
+}
+
+func TestPipErrorMessages(t *testing.T) {
+	fail := errors.New("exit status 1")
+	cases := map[string]string{
+		"WARNING: Retrying ... Failed to establish a new connection: [Errno 8] nodename nor servname provided": "internet",
+		"ERROR: Could not install packages due to an OSError: [Errno 28] No space left on device":              "disk space",
+		"  CMake Error at CMakeLists.txt:3\n  ERROR: Failed building wheel for llama-cpp-python":               "ready-made",
+		"ERROR: Could not find a version that satisfies the requirement llama-cpp-python==0.3.38":              "No AI engine package",
+		"something else entirely": "exit status 1",
+	}
+	for out, want := range cases {
+		if got := pipError(out, fail).Error(); !strings.Contains(got, want) {
+			t.Errorf("%q -> %q, want %q", out, got, want)
+		}
+	}
+}
+
+func TestLineWriterKeepsLastProgressUpdate(t *testing.T) {
+	var got []string
+	w := &lineWriter{emit: func(s string) { got = append(got, s) }}
+	w.Write([]byte("Collecting numpy\nDownloading 10%\rDownloading 50%\rDownloading 100%\r\n\npartial"))
+	w.flush()
+	want := []string{"Collecting numpy", "Downloading 100%", "partial"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestInstallEngineWithoutPython(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	old := findBasePython
+	findBasePython = func(string) (string, error) { return "", ai.ErrNoPython }
+	defer func() { findBasePython = old }()
+	var lines []string
+	err := InstallEngine(context.Background(), func(s string) { lines = append(lines, s) })
+	if err == nil || !strings.Contains(err.Error(), "Python 3.10") || !strings.Contains(err.Error(), "python.org") && runtime.GOOS != "linux" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestInstallEngineForReal(t *testing.T) {
+	if os.Getenv("SYNAPSE_TEST_INSTALL") != "1" {
+		t.Skip("set SYNAPSE_TEST_INSTALL=1 to install the real AI engine (downloads about 50 MB)")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	var lines []string
+	if err := InstallEngine(context.Background(), func(s string) { lines = append(lines, s) }); err != nil {
+		t.Fatalf("install failed: %v\n%s", err, strings.Join(lines, "\n"))
+	}
+	venv, _ := ai.VenvDir()
+	py := ai.VenvPython(venv)
+	out, err := exec.Command(py, "-c", "import llama_cpp; print(llama_cpp.__version__)").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != LlamaCppVersion {
+		t.Fatalf("llama_cpp in the venv: %s %v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".synapse", "logs", "setup.log")); err != nil {
+		t.Fatalf("no setup log: %v", err)
+	}
+	lines = nil
+	if err := InstallEngine(context.Background(), func(s string) { lines = append(lines, s) }); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "already installed") {
+		t.Fatalf("second run did not notice the engine: %q", lines)
+	}
+	found, err := ai.FindPython()
+	if err != nil || !sameDir(filepath.Dir(found), filepath.Dir(py)) {
+		t.Fatalf("FindPython = %q, %v; want the venv %q", found, err, py)
+	}
+	if os.Getenv("SYNAPSE_KEEP_VENV") != "" {
+		t.Logf("venv python: %s", py)
+	}
+}
+
+func sameDir(a, b string) bool {
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	return err1 == nil && err2 == nil && strings.EqualFold(ra, rb)
+}
+
+func TestRequirementsMatchInstaller(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "python-ai", "requirements.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "llama-cpp-python=="+LlamaCppVersion) {
+		t.Fatalf("python-ai/requirements.txt does not pin llama-cpp-python %s:\n%s", LlamaCppVersion, data)
+	}
+}

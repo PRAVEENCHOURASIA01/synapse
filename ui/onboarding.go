@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strings"
@@ -13,34 +14,59 @@ import (
 	"github.com/synapse-terminal/synapse/onboarding"
 )
 
-// ─── Message types ────────────────────────────────────────────────────────────
-
-// onboardingDoneMsg signals that onboarding completed and carries the saved config.
 type onboardingDoneMsg struct {
 	cfg *config.Config
 }
 
-// progressTickMsg is used to request a UI refresh during download.
-type progressTickMsg struct{}
+type setupJob struct {
+	cancel   context.CancelFunc
+	progress chan onboarding.Progress
+	dlDone   chan error
+	lines    chan string
+	pipDone  chan error
+}
 
-// ─── Model ────────────────────────────────────────────────────────────────────
+type dlProgressMsg struct {
+	job *setupJob
+	p   onboarding.Progress
+}
 
-// OnboardingModel is the Bubble Tea model for the first-launch onboarding flow.
+type dlDoneMsg struct {
+	job *setupJob
+	err error
+}
+
+type pipLineMsg struct {
+	job  *setupJob
+	line string
+}
+
+type pipDoneMsg struct {
+	job *setupJob
+	err error
+}
+
+type setupTickMsg struct{ job *setupJob }
+
+type speedSample struct {
+	at   time.Time
+	done int64
+}
+
 type OnboardingModel struct {
 	state  *onboarding.State
 	input  textinput.Model
 	cfg    *config.Config
 	cursor int
 	err    string
+	notice string
 	width  int
 	height int
 
-	// Download state
-	progressCh chan onboarding.DownloadProgressMsg
-	pipLineCh  chan string
-	pipDoneCh  chan error
-	dlProgress onboarding.DownloadProgressMsg
-	pipLines   []string // last N pip output lines shown in UI
+	job        *setupJob
+	dlProgress onboarding.Progress
+	samples    []speedSample
+	pipLines   []string
 	dlDone     bool
 	pipDone    bool
 	dlErr      error
@@ -48,10 +74,7 @@ type OnboardingModel struct {
 	spinFrame  int
 }
 
-// spinner frames for the indeterminate animation used while pip runs.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-
-// ─── Styles ───────────────────────────────────────────────────────────────────
 
 var (
 	promptStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00D9FF")).Bold(true)
@@ -67,15 +90,14 @@ var (
 	pipLineStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#666666"))
 )
 
-// ─── Constructor ──────────────────────────────────────────────────────────────
-
-// NewOnboardingModel creates and returns a fresh onboarding model.
 func NewOnboardingModel(cfg *config.Config) *OnboardingModel {
 	ti := textinput.New()
 	ti.Placeholder = "your name"
 	ti.Focus()
 	ti.CharLimit = 64
-
+	if cfg != nil && cfg.UserName != "" {
+		ti.SetValue(cfg.UserName)
+	}
 	return &OnboardingModel{
 		state: onboarding.NewState(),
 		input: ti,
@@ -83,58 +105,62 @@ func NewOnboardingModel(cfg *config.Config) *OnboardingModel {
 	}
 }
 
-// ─── Init ─────────────────────────────────────────────────────────────────────
+func (m *OnboardingModel) SetNotice(text string) {
+	m.notice = text
+}
 
 func (m OnboardingModel) Init() tea.Cmd {
 	return textinput.Blink
 }
 
-// ─── Update ───────────────────────────────────────────────────────────────────
-
 func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 
-	// ── Window resize ──────────────────────────────────────────────────────────
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
 		return m, nil
 
-	// ── Download progress from the streaming goroutine ─────────────────────────
-	case onboarding.DownloadProgressMsg:
-		m.dlProgress = msg
-		return m, m.waitForProgress()
-
-	// ── Pip output line ────────────────────────────────────────────────────────
-	case onboarding.PipStatusMsg:
-		m.pipLines = appendCapped(m.pipLines, msg.Line, 5)
-		return m, m.waitForPipLine()
-
-	// ── Pip install finished ───────────────────────────────────────────────────
-	case onboarding.PipDoneMsg:
-		if msg.Err != nil {
-			m.pipErr = msg.Err
+	case dlProgressMsg:
+		if msg.job != m.job || m.dlDone {
+			return m, nil
 		}
-		m.pipDone = true
-		return m, m.checkBothDone()
+		m.dlProgress = msg.p
+		m.addSample(msg.p.Done)
+		return m, msg.job.waitDownload()
 
-	// ── GGUF download finished ─────────────────────────────────────────────────
-	case onboarding.DownloadDoneMsg:
-		if msg.Err != nil {
-			m.dlErr = msg.Err
+	case dlDoneMsg:
+		if msg.job != m.job {
+			return m, nil
 		}
 		m.dlDone = true
-		return m, m.checkBothDone()
-
-	// ── Spinner/progress bar tick ──────────────────────────────────────────────
-	case progressTickMsg:
-		m.spinFrame = (m.spinFrame + 1) % len(spinnerFrames)
-		if !m.dlDone || !m.pipDone {
-			return m, tickProgress()
-		}
+		m.dlErr = msg.err
+		m.checkBothDone()
 		return m, nil
 
-	// ── Keyboard ───────────────────────────────────────────────────────────────
+	case pipLineMsg:
+		if msg.job != m.job || m.pipDone {
+			return m, nil
+		}
+		m.pipLines = appendCapped(m.pipLines, msg.line, 5)
+		return m, msg.job.waitInstall()
+
+	case pipDoneMsg:
+		if msg.job != m.job {
+			return m, nil
+		}
+		m.pipDone = true
+		m.pipErr = msg.err
+		m.checkBothDone()
+		return m, nil
+
+	case setupTickMsg:
+		if msg.job != m.job || m.state.Step != onboarding.StepDownloading || (m.dlDone && m.pipDone) {
+			return m, nil
+		}
+		m.spinFrame = (m.spinFrame + 1) % len(spinnerFrames)
+		return m, msg.job.tick()
+
 	case tea.KeyMsg:
 		if parts := splitKeyBurst(msg); parts != nil {
 			var model tea.Model = m
@@ -147,6 +173,9 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return model, tea.Batch(cmds...)
 		}
 		if msg.String() == "ctrl+c" || msg.String() == "ctrl+q" {
+			if m.job != nil {
+				m.job.cancel()
+			}
 			return m, tea.Quit
 		}
 
@@ -156,8 +185,8 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.String() == "enter" || msg.String() == " " {
 				m.state.Step = onboarding.StepAskName
 				m.input.Placeholder = "your name"
-				m.input.SetValue("")
 				m.input.Focus()
+				m.input.CursorEnd()
 				return m, textinput.Blink
 			}
 
@@ -204,44 +233,23 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.state.SelectedModel = m.state.Models[m.cursor]
 				}
 			case "enter":
-				// Kick off download + pip install in parallel.
 				m.state.SelectedModel = m.state.Models[m.cursor]
 				m.state.Step = onboarding.StepDownloading
-				m.dlDone = false
-				m.pipDone = false
-				m.dlErr = nil
-				m.pipErr = nil
-				m.pipLines = nil
-				m.dlProgress = onboarding.DownloadProgressMsg{}
-
-				// Allocate channels.
-				m.progressCh = make(chan onboarding.DownloadProgressMsg, 64)
-				m.pipLineCh = make(chan string, 64)
-				m.pipDoneCh = make(chan error, 1)
-
-				return m, tea.Batch(
-					// Start GGUF download.
-					onboarding.StreamModelDownload(m.state.SelectedModel, m.progressCh),
-					// Start pip install.
-					m.startPip(),
-					// Begin polling both channels for updates.
-					m.waitForProgress(),
-					m.waitForPipLine(),
-					// Kick the spinner.
-					tickProgress(),
-				)
+				return m, m.startSetup()
+			case "esc", "b":
+				m.state.Step = onboarding.StepAskAI
+				return m, nil
 			}
 
 		case onboarding.StepDownloading:
-			// Allow retry on error.
-			if (m.dlErr != nil || m.pipErr != nil) && msg.String() == "r" {
-				m.state.Step = onboarding.StepSelectModel
-				m.dlErr = nil
-				m.pipErr = nil
+			if !m.dlDone || !m.pipDone || (m.dlErr == nil && m.pipErr == nil) {
 				return m, nil
 			}
-			// Allow skipping AI if download fails.
-			if (m.dlErr != nil || m.pipErr != nil) && msg.String() == "s" {
+			switch msg.String() {
+			case "r", "R":
+				m.state.Step = onboarding.StepSelectModel
+				return m, nil
+			case "s", "S":
 				m.state.AIEnabled = false
 				m.state.Step = onboarding.StepConfirm
 				return m, nil
@@ -257,7 +265,6 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-	// ── Onboarding complete — hand off to app ──────────────────────────────────
 	case onboardingDoneMsg:
 		app := NewAppModel(msg.cfg)
 		size := tea.WindowSizeMsg{Width: m.width, Height: m.height}
@@ -268,7 +275,6 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Delegate text input updates.
 	if m.state.Step == onboarding.StepAskName {
 		var cmd tea.Cmd
 		m.input, cmd = m.input.Update(msg)
@@ -278,95 +284,140 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// ─── Channel polling commands ─────────────────────────────────────────────────
-
-// waitForProgress reads one DownloadProgressMsg from the channel (non-blocking).
-func (m *OnboardingModel) waitForProgress() tea.Cmd {
-	ch := m.progressCh
-	if ch == nil {
-		return nil
+func (m *OnboardingModel) startSetup() tea.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &setupJob{
+		cancel:   cancel,
+		progress: make(chan onboarding.Progress, 1),
+		dlDone:   make(chan error, 1),
+		lines:    make(chan string, 64),
+		pipDone:  make(chan error, 1),
 	}
+	m.job = job
+	m.dlDone, m.pipDone = false, false
+	m.dlErr, m.pipErr = nil, nil
+	m.pipLines = nil
+	m.samples = nil
+	m.dlProgress = onboarding.Progress{Total: m.state.SelectedModel.SizeBytes}
+
+	spec, specErr := onboarding.ModelSpec(m.state.SelectedModel)
+	go func() {
+		if specErr != nil {
+			job.dlDone <- specErr
+			return
+		}
+		job.dlDone <- onboarding.Download(ctx, spec, job.sendProgress)
+	}()
+	go func() {
+		job.pipDone <- onboarding.InstallEngine(ctx, func(line string) {
+			select {
+			case job.lines <- line:
+			default:
+			}
+		})
+	}()
+	return tea.Batch(job.waitDownload(), job.waitInstall(), job.tick())
+}
+
+func (j *setupJob) sendProgress(p onboarding.Progress) {
+	select {
+	case j.progress <- p:
+		return
+	default:
+	}
+	select {
+	case <-j.progress:
+	default:
+	}
+	select {
+	case j.progress <- p:
+	default:
+	}
+}
+
+func (j *setupJob) waitDownload() tea.Cmd {
 	return func() tea.Msg {
 		select {
-		case p, ok := <-ch:
-			if !ok {
-				return nil
-			}
-			return p
-		case <-time.After(150 * time.Millisecond):
-			return progressTickMsg{}
+		case err := <-j.dlDone:
+			return dlDoneMsg{job: j, err: err}
+		case p := <-j.progress:
+			return dlProgressMsg{job: j, p: p}
 		}
 	}
 }
 
-// waitForPipLine reads one pip output line from the channel (non-blocking).
-func (m *OnboardingModel) waitForPipLine() tea.Cmd {
-	ch := m.pipLineCh
-	if ch == nil {
-		return nil
-	}
+func (j *setupJob) waitInstall() tea.Cmd {
 	return func() tea.Msg {
 		select {
-		case line, ok := <-ch:
-			if !ok {
-				return nil
-			}
-			return onboarding.PipStatusMsg{Line: line}
-		case <-time.After(200 * time.Millisecond):
-			return progressTickMsg{}
+		case err := <-j.pipDone:
+			return pipDoneMsg{job: j, err: err}
+		case line := <-j.lines:
+			return pipLineMsg{job: j, line: line}
 		}
 	}
 }
 
-// startPip launches llama-cpp-python installation and bridges the channels.
-func (m *OnboardingModel) startPip() tea.Cmd {
-	lineCh := m.pipLineCh
-	doneCh := m.pipDoneCh
-	return func() tea.Msg {
-		go onboarding.InstallLlamaCpp(lineCh, doneCh)
-		// Wait for the done signal so we can send it back as a tea.Msg.
-		err := <-doneCh
-		return onboarding.PipDoneMsg{Err: err}
-	}
-}
-
-// checkBothDone advances to StepConfirm once both tasks have finished.
-func (m *OnboardingModel) checkBothDone() tea.Cmd {
-	if !m.dlDone || !m.pipDone {
-		return nil
-	}
-	// If either failed, stay on StepDownloading to show the error.
-	if m.dlErr != nil || m.pipErr != nil {
-		return nil
-	}
-	// All good — advance.
-	m.state.Step = onboarding.StepConfirm
-	return nil
-}
-
-// tickProgress schedules a UI redraw after a short delay.
-func tickProgress() tea.Cmd {
+func (j *setupJob) tick() tea.Cmd {
 	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg {
-		return progressTickMsg{}
+		return setupTickMsg{job: j}
 	})
 }
 
-// ─── Save config ──────────────────────────────────────────────────────────────
+func (m *OnboardingModel) addSample(done int64) {
+	now := time.Now()
+	m.samples = append(m.samples, speedSample{at: now, done: done})
+	for len(m.samples) > 2 && now.Sub(m.samples[0].at) > 8*time.Second {
+		m.samples = m.samples[1:]
+	}
+}
+
+func (m *OnboardingModel) speed() float64 {
+	if len(m.samples) < 2 {
+		return 0
+	}
+	first, last := m.samples[0], m.samples[len(m.samples)-1]
+	dt := last.at.Sub(first.at).Seconds()
+	if dt < 1 || last.done <= first.done {
+		return 0
+	}
+	return float64(last.done-first.done) / dt
+}
+
+func (m *OnboardingModel) checkBothDone() {
+	if m.dlDone && m.pipDone && m.dlErr == nil && m.pipErr == nil {
+		m.state.Step = onboarding.StepConfirm
+	}
+}
 
 func (m OnboardingModel) saveConfig() tea.Cmd {
+	previous := m.cfg
+	state := m.state
 	return func() tea.Msg {
-		cfg, err := onboarding.BuildConfig(m.state)
+		cfg, err := onboarding.BuildConfig(state)
 		if err != nil {
 			return errMsg{err}
 		}
+		if previous != nil && !previous.CreatedAt.IsZero() {
+			cfg.CreatedAt = previous.CreatedAt
+		}
 		if err := config.Save(cfg); err != nil {
-			return errMsg{err}
+			return errMsg{fmt.Errorf("Could not save your settings: %w", err)}
 		}
 		return onboardingDoneMsg{cfg}
 	}
 }
 
-// ─── View ─────────────────────────────────────────────────────────────────────
+func (m OnboardingModel) textWidth() int {
+	w := m.width
+	if w <= 0 {
+		w = 80
+	}
+	return max(20, w-4)
+}
+
+func (m OnboardingModel) paragraph(style lipgloss.Style, text string) string {
+	return style.Width(m.textWidth()).PaddingLeft(2).Render(text)
+}
 
 func (m OnboardingModel) View() string {
 	var b strings.Builder
@@ -379,7 +430,11 @@ func (m OnboardingModel) View() string {
 	case onboarding.StepWelcome:
 		b.WriteString(promptStyle.Render("  → Welcome to Synapse!"))
 		b.WriteString("\n\n")
-		b.WriteString(normalStyle.Render("  This is a one-time setup. It takes about a minute."))
+		if m.notice != "" {
+			b.WriteString(m.paragraph(errorStyle, m.notice))
+			b.WriteString("\n\n")
+		}
+		b.WriteString(m.paragraph(normalStyle, "This is a one-time setup. It takes a minute, plus the time to download an AI model if you want one."))
 		b.WriteString("\n\n")
 		b.WriteString(hintStyle.Render("  Press ENTER to continue..."))
 
@@ -396,7 +451,9 @@ func (m OnboardingModel) View() string {
 	case onboarding.StepAskAI:
 		b.WriteString(promptStyle.Render(fmt.Sprintf("  Hi %s! Want to enable local AI?", m.state.UserName)))
 		b.WriteString("\n\n")
-		b.WriteString(normalStyle.Render("  Synapse runs AI entirely on your machine — no data leaves your system."))
+		b.WriteString(m.paragraph(normalStyle, "Synapse runs AI entirely on your machine — no data leaves your system."))
+		b.WriteString("\n")
+		b.WriteString(m.paragraph(dimStyle, "It needs Python 3.10 or newer and 3 to 10 GB of free disk space for the model."))
 		b.WriteString("\n")
 		b.WriteString(dimStyle.Render(fmt.Sprintf("  Detected RAM: %s", onboarding.RAMDescription(m.state.RAMGB))))
 		b.WriteString("\n\n")
@@ -406,17 +463,16 @@ func (m OnboardingModel) View() string {
 		b.WriteString(promptStyle.Render("  Select a model to download:"))
 		b.WriteString("\n\n")
 		for i, model := range m.state.Models {
+			detail := dimStyle.Render(fmt.Sprintf("  (%s RAM · %s)", model.RAM, onboarding.FormatBytes(model.SizeBytes)))
 			if i == m.cursor {
-				b.WriteString(selectedStyle.Render("  ❯ " + model.Name))
-				b.WriteString(dimStyle.Render(fmt.Sprintf("  (%s RAM · %s)", model.RAM, formatBytes(model.SizeBytes))))
+				b.WriteString(selectedStyle.Render("  ❯ "+model.Name) + detail)
 			} else {
-				b.WriteString(normalStyle.Render("    " + model.Name))
-				b.WriteString(dimStyle.Render(fmt.Sprintf("  (%s RAM · %s)", model.RAM, formatBytes(model.SizeBytes))))
+				b.WriteString(normalStyle.Render("    "+model.Name) + detail)
 			}
 			b.WriteString("\n")
 		}
 		b.WriteString("\n")
-		b.WriteString(hintStyle.Render("  ↑/↓ to navigate • ENTER to download & install"))
+		b.WriteString(hintStyle.Render("  ↑/↓ to navigate • ENTER to download & install • [b] back"))
 
 	case onboarding.StepDownloading:
 		b.WriteString(m.renderDownloadStep())
@@ -433,12 +489,13 @@ func (m OnboardingModel) View() string {
 			b.WriteString("\n")
 			b.WriteString(dimStyle.Render(fmt.Sprintf("  Saved:  ~/.synapse/models/%s", m.state.SelectedModel.Filename)))
 		} else {
-			b.WriteString(normalStyle.Render("  AI:     disabled (you can enable it later)"))
+			b.WriteString(normalStyle.Render("  AI:     off (to set it up later, run: synapse --setup)"))
 		}
 		b.WriteString("\n\n")
 		b.WriteString(hintStyle.Render("  ENTER to launch Synapse • [b] go back"))
 		if m.err != "" {
-			b.WriteString("\n  " + errorStyle.Render(m.err))
+			b.WriteString("\n")
+			b.WriteString(m.paragraph(errorStyle, m.err))
 		}
 	}
 
@@ -446,7 +503,6 @@ func (m OnboardingModel) View() string {
 	return b.String()
 }
 
-// renderDownloadStep renders the live download + pip install status screen.
 func (m *OnboardingModel) renderDownloadStep() string {
 	var b strings.Builder
 	model := m.state.SelectedModel
@@ -456,110 +512,91 @@ func (m *OnboardingModel) renderDownloadStep() string {
 	b.WriteString(normalStyle.Render(fmt.Sprintf("  Model: %s", model.Name)))
 	b.WriteString("\n\n")
 
-	// ── GGUF download section ──────────────────────────────────────────────────
-	if m.dlErr != nil {
-		b.WriteString(errorStyle.Render("  ✗ Download failed: " + m.dlErr.Error()))
-	} else if m.dlDone {
-		b.WriteString(successStyle.Render("  ✓ Model downloaded"))
-	} else {
-		spin := spinnerStyle.Render(spinnerFrames[m.spinFrame])
-		b.WriteString(fmt.Sprintf("  %s Downloading model...", spin))
+	switch {
+	case m.dlErr != nil:
+		b.WriteString(m.paragraph(errorStyle, "✗ Model download: "+m.dlErr.Error()))
+	case m.dlDone:
+		b.WriteString(successStyle.Render("  ✓ Model ready"))
+	case m.dlProgress.Checking:
+		b.WriteString(fmt.Sprintf("  %s Checking the model file...", spinnerStyle.Render(spinnerFrames[m.spinFrame])))
+	default:
+		b.WriteString(fmt.Sprintf("  %s Downloading the model...", spinnerStyle.Render(spinnerFrames[m.spinFrame])))
 		b.WriteString("\n\n")
 		b.WriteString(m.renderProgressBar())
 	}
 	b.WriteString("\n\n")
 
-	// ── pip install section ────────────────────────────────────────────────────
-	if m.pipErr != nil {
-		b.WriteString(errorStyle.Render("  ✗ pip install failed: " + m.pipErr.Error()))
-		b.WriteString("\n")
-		b.WriteString(hintStyle.Render("  Tip: ensure Python 3.10+ is installed and try again."))
-	} else if m.pipDone {
-		b.WriteString(successStyle.Render("  ✓ llama-cpp-python installed"))
-	} else {
+	switch {
+	case m.pipErr != nil:
+		b.WriteString(m.paragraph(errorStyle, "✗ AI engine: "+m.pipErr.Error()))
+	case m.pipDone:
+		b.WriteString(successStyle.Render("  ✓ AI engine installed"))
+	default:
 		spin := spinnerStyle.Render(spinnerFrames[(m.spinFrame+3)%len(spinnerFrames)])
-		b.WriteString(fmt.Sprintf("  %s Installing llama-cpp-python...", spin))
-		if len(m.pipLines) > 0 {
+		b.WriteString(fmt.Sprintf("  %s Installing the AI engine (llama-cpp-python)...", spin))
+		for _, line := range m.pipLines {
 			b.WriteString("\n")
-			for _, line := range m.pipLines {
-				b.WriteString(pipLineStyle.Render("      " + truncateLine(line, 72)))
-				b.WriteString("\n")
-			}
+			b.WriteString(pipLineStyle.Render("      " + truncateLine(line, max(10, m.textWidth()-6))))
 		}
 	}
 
-	// ── Error recovery options ─────────────────────────────────────────────────
 	if m.dlErr != nil || m.pipErr != nil {
 		b.WriteString("\n\n")
-		b.WriteString(hintStyle.Render("  [r] retry model selection   [s] skip AI and continue"))
+		if m.dlDone && m.pipDone {
+			b.WriteString(hintStyle.Render("  [r] try again   [s] skip AI and continue"))
+		} else {
+			b.WriteString(dimStyle.Render("  Waiting for the other step to finish..."))
+		}
 	}
-
 	return b.String()
 }
 
-// renderProgressBar builds the download progress bar string.
 func (m *OnboardingModel) renderProgressBar() string {
 	const barWidth = 40
-
-	dl := m.dlProgress.Downloaded
+	done := m.dlProgress.Done
 	total := m.dlProgress.Total
 	if total == 0 {
 		total = m.state.SelectedModel.SizeBytes
 	}
-
-	// Percentage and speed.
 	var pct float64
 	if total > 0 {
-		pct = math.Min(float64(dl)/float64(total)*100, 100)
+		pct = math.Min(float64(done)/float64(total)*100, 100)
 	}
-
-	filled := int(float64(barWidth) * pct / 100)
-	if filled > barWidth {
-		filled = barWidth
+	filled := min(barWidth, int(float64(barWidth)*pct/100))
+	bar := barFillStyle.Render(strings.Repeat("█", filled)) + barEmptyStyle.Render(strings.Repeat("░", barWidth-filled))
+	line := fmt.Sprintf("  [%s] %.1f%%  %s / %s", bar, pct, onboarding.FormatBytes(done), onboarding.FormatBytes(total))
+	if speed := m.speed(); speed > 0 {
+		line += fmt.Sprintf("  %s/s", onboarding.FormatBytes(int64(speed)))
+		if total > done {
+			line += "  " + timeLeft(time.Duration(float64(total-done)/speed*float64(time.Second)))
+		}
 	}
-	empty := barWidth - filled
-
-	bar := barFillStyle.Render(strings.Repeat("█", filled)) +
-		barEmptyStyle.Render(strings.Repeat("░", empty))
-
-	dlStr := formatBytes(dl)
-	totalStr := formatBytes(total)
-	pctStr := fmt.Sprintf("%.1f%%", pct)
-
-	return fmt.Sprintf("  [%s] %s  %s / %s", bar, pctStr, dlStr, totalStr)
+	return line
 }
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
+func timeLeft(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "less than a minute left"
+	case d < 90*time.Minute:
+		return fmt.Sprintf("about %d min left", int(d.Minutes()+0.5))
+	default:
+		return fmt.Sprintf("about %.1f hours left", d.Hours())
+	}
+}
 
-// appendCapped appends a line to a slice, keeping at most max entries.
-func appendCapped(slice []string, item string, max int) []string {
+func appendCapped(slice []string, item string, limit int) []string {
 	slice = append(slice, item)
-	if len(slice) > max {
-		slice = slice[len(slice)-max:]
+	if len(slice) > limit {
+		slice = slice[len(slice)-limit:]
 	}
 	return slice
 }
 
-// truncateLine truncates a string to maxLen characters with an ellipsis.
 func truncateLine(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	r := []rune(s)
+	if len(r) <= maxLen {
 		return s
 	}
-	return s[:maxLen-1] + "…"
-}
-
-// formatBytes formats a byte count as a human-readable string.
-func formatBytes(b int64) string {
-	switch {
-	case b == 0:
-		return "?"
-	case b >= 1_000_000_000:
-		return fmt.Sprintf("%.2f GB", float64(b)/1_000_000_000)
-	case b >= 1_000_000:
-		return fmt.Sprintf("%.1f MB", float64(b)/1_000_000)
-	case b >= 1_000:
-		return fmt.Sprintf("%.0f KB", float64(b)/1_000)
-	default:
-		return fmt.Sprintf("%d B", b)
-	}
+	return string(r[:maxLen-1]) + "…"
 }

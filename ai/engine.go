@@ -156,6 +156,40 @@ func FindPython() (string, error) {
 	return "", ErrNoPython
 }
 
+func FindBasePython(exclude string) (string, error) {
+	candidates := append([]string{os.Getenv("SYNAPSE_PYTHON_PATH"), pythonFromEnvFile()}, SystemPythons()...)
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		path, ok := CheckPython(candidate)
+		if !ok || exclude != "" && insideDir(path, exclude) {
+			continue
+		}
+		return path, nil
+	}
+	return "", ErrNoPython
+}
+
+func insideDir(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func PythonHelp() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "Install Python 3.12 from https://www.python.org/downloads/ , then try again."
+	case "windows":
+		return "Install Python 3.12 from https://www.python.org/downloads/ (tick \"Add python.exe to PATH\"), then try again."
+	default:
+		return "Install Python 3.10 or newer with your package manager (for example: sudo apt install python3 python3-venv), then try again."
+	}
+}
+
 func pythonCandidates() []string {
 	var out []string
 	out = append(out, os.Getenv("SYNAPSE_PYTHON_PATH"))
@@ -174,8 +208,17 @@ func SystemPythons() []string {
 	}
 	for _, name := range names {
 		if path, err := exec.LookPath(name); err == nil {
+			if runtime.GOOS == "darwin" && path == "/usr/bin/python3" && !appleToolsInstalled() {
+				continue
+			}
 			out = append(out, path)
 		}
+	}
+	if runtime.GOOS == "darwin" {
+		matches, _ := filepath.Glob("/Library/Frameworks/Python.framework/Versions/3.*/bin/python3")
+		sort.Sort(sort.Reverse(sort.StringSlice(matches)))
+		out = append(out, matches...)
+		out = append(out, "/opt/homebrew/bin/python3", "/usr/local/bin/python3")
 	}
 	if runtime.GOOS == "windows" {
 		if path, err := exec.LookPath("py"); err == nil {
@@ -188,6 +231,10 @@ func SystemPythons() []string {
 		}
 	}
 	return out
+}
+
+func appleToolsInstalled() bool {
+	return exec.Command("xcode-select", "-p").Run() == nil
 }
 
 func CheckPython(candidate string) (string, bool) {

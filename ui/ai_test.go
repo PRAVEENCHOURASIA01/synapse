@@ -223,7 +223,7 @@ func TestOpenAIWhenTurnedOff(t *testing.T) {
 	if cmd != nil || m.aiBridge != nil || m.aiEnabled {
 		t.Fatal("AI opened although it is turned off")
 	}
-	if !strings.Contains(ansi.Strip(m.out.content()), "turned off") {
+	if !strings.Contains(ansi.Strip(m.out.content()), "synapse --setup") {
 		t.Fatalf("no explanation:\n%s", ansi.Strip(m.out.content()))
 	}
 }

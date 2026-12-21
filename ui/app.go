@@ -51,6 +51,8 @@ type aiMsg struct {
 
 const previewHint = "  Type y and press Enter to run it, e to change it first, or n to cancel."
 
+const setupHint = "To set it up, quit Synapse with Ctrl+Q and run: synapse --setup"
+
 // ── Styles ────────────────────────────────────────────────────────────────────
 
 var (
@@ -658,14 +660,15 @@ func (m *AppModel) openAI() tea.Cmd {
 		return nil
 	}
 	if !m.cfg.AIEnabled {
-		m.addOutput(errorStyle.Render("  The AI is turned off in your Synapse settings (~/.synapse/config.json)."))
+		m.addOutput(errorStyle.Render("  The AI is not set up yet."))
+		m.addOutput(hintStyle.Render("  " + setupHint))
 		return nil
 	}
 	bridge, err := ai.NewBridge(m.cfg)
 	if err != nil {
 		m.addOutput(errorStyle.Render("  Could not start the AI: " + err.Error()))
 		if errors.Is(err, ai.ErrNoPython) {
-			m.addOutput(hintStyle.Render("  " + pythonHelp()))
+			m.addOutput(hintStyle.Render("  " + ai.PythonHelp()))
 		}
 		return nil
 	}
@@ -683,17 +686,6 @@ func (m *AppModel) openAI() tea.Cmd {
 	m.addAIOutput(aiOutputStyle.Render("  Starting the AI…"))
 	m.addOutput(aiOutputStyle.Render("  AI assistant opened →"))
 	return listenAI(bridge)
-}
-
-func pythonHelp() string {
-	switch runtime.GOOS {
-	case "darwin":
-		return "Install Python 3.12 from https://www.python.org/downloads/ , then type `open my ai` again."
-	case "windows":
-		return "Install Python 3.12 from https://www.python.org/downloads/ (tick \"Add python.exe to PATH\"), then type `open my ai` again."
-	default:
-		return "Install Python 3.10 or newer with your package manager (for example: sudo apt install python3 python3-venv), then type `open my ai` again."
-	}
 }
 
 func (m *AppModel) closeAI() tea.Cmd {
@@ -755,7 +747,8 @@ func (m *AppModel) handleAI(msg ai.Message) {
 			m.addAIOutput(aiOutputStyle.Render("  AI ready (" + msg.Data + ")."))
 		} else {
 			m.addAIOutput(errorStyle.Render("  " + msg.Data))
-			m.addAIOutput(dimStyle.Render("  Without a model Synapse only understands a few fixed phrases."))
+			m.addAIOutput(hintStyle.Render("  " + setupHint))
+			m.addAIOutput(dimStyle.Render("  Until then Synapse only understands a few fixed phrases."))
 		}
 		m.addAIOutput(dimStyle.Render("  Type what you want in plain English, for example: find all python files here"))
 	case "command_preview":
