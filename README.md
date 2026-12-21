@@ -183,7 +183,7 @@ These are described in older notes about Synapse but do not work in this version
 
 - **Split panels** (splitting the screen into several terminals). There is no code for this yet.
 - **Questions about your session**, such as "what did I just do?". The AI engine can answer these, but Synapse does not send them to it yet; they are treated as requests for a command.
-- **Proactive suggestions** from the AI. The code exists but has not been tested.
+- **Answering the AI's tips.** With the AI on, the AI panel sometimes shows a tip such as "You've deleted many files. Want a quick summary of what was removed this session?". There is no way to answer these yet. Typing `yes` runs the `yes` program instead; press `Ctrl+C` to stop it.
 - **Shell state between commands.** Each command runs on its own, so `export`, `alias` and shell variables set in one command are gone in the next. `cd` is the exception.
 - **Commands that ask questions while running**, unless they are full-screen programs (see [Troubleshooting](#troubleshooting)).
 
