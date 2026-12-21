@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -17,7 +18,20 @@ import (
 
 type errMsg struct{ err error }
 
-type commandResultMsg struct{ result *terminal.Result }
+type procOutputMsg struct {
+	proc  *terminal.Process
+	lines []terminal.Line
+}
+
+type procDoneMsg struct {
+	proc   *terminal.Process
+	result *terminal.Result
+}
+
+const (
+	outputLimit = 5000
+	aiLimit     = 500
+)
 
 type aiResponseMsg struct{ msg ai.Message }
 
@@ -54,8 +68,12 @@ type AppModel struct {
 	aiSession *ai.Session
 	aiEnabled bool
 
-	output    []string // terminal output lines
-	aiHistory []string // AI panel lines
+	out   *outputLog
+	aiLog *outputLog
+
+	running       *terminal.Process
+	stopping      bool
+	quitHintShown bool
 
 	pendingPreview string // NL command awaiting y/n confirmation
 
@@ -74,18 +92,18 @@ func NewAppModel(cfg *config.Config) *AppModel {
 	ti.Cursor.Blink = false
 
 	shell, err := terminal.Detect()
-	if err != nil {
-		shell = &terminal.Shell{Path: "/bin/bash", Name: "bash", Args: []string{"-c"}}
-	}
 
 	m := &AppModel{
 		cfg:      cfg,
 		input:    ti,
 		executor: terminal.NewExecutor(shell),
-		output:   []string{},
-		aiHistory: []string{},
+		out:      newOutputLog(outputLimit),
+		aiLog:    newOutputLog(aiLimit),
 	}
 	m.addOutput(RenderSessionHeader(cfg.UserName))
+	if err != nil {
+		m.addOutput(errorStyle.Render("Synapse could not find a shell to run commands: " + err.Error()))
+	}
 	return m
 }
 
@@ -110,11 +128,11 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		// ── Global shortcuts (checked before anything else) ────────────────────
 		switch msg.String() {
-		case "ctrl+q", "ctrl+c":
-			if m.aiBridge != nil {
-				m.aiBridge.Stop()
-			}
-			return m, tea.Quit
+		case "ctrl+q":
+			return m, m.quit()
+
+		case "ctrl+c":
+			return m, m.interrupt()
 
 		case "ctrl+o":
 			// Scroll terminal output up.
@@ -148,74 +166,22 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// ── Enter — submit command ─────────────────────────────────────────────
 		if msg.String() == "enter" {
-			raw := strings.TrimSpace(m.input.Value())
-			if raw == "" {
-				return m, nil
-			}
-			m.input.SetValue("")
-
-			switch strings.ToLower(raw) {
-			case "open my ai":
-				return m, m.openAI()
-			case "close my ai":
-				return m, m.closeAI()
-			}
-
-			if m.aiEnabled && m.aiSession != nil {
-				m.aiSession.RecordCommand(raw)
-			}
-
-			// Natural language → shell translation.
-			if m.aiEnabled && m.aiBridge != nil && looksLikeNaturalLanguage(raw) {
-				m.addOutput(dimStyle.Render("  AI: translating..."))
-				return m, m.aiTranslate(raw)
-			}
-
-			// cd builtin.
-			if dir, ok := terminal.IsBuiltin(raw); ok {
-				if err := m.executor.UpdateWorkDir(dir); err != nil {
-					m.addOutput(errorStyle.Render("cd: " + err.Error()))
-				} else {
-					m.addOutput(cmdEchoStyle.Render("→ " + m.executor.WorkDir()))
-				}
-				return m, nil
-			}
-
-			// Regular command.
-			m.addOutput(cmdEchoStyle.Render("$ " + raw))
-			return m, m.runCommand(raw)
+			return m, m.submit()
 		}
 
-	// ── Command result ─────────────────────────────────────────────────────────
-	case commandResultMsg:
-		r := msg.result
-		if r.Error != nil {
-			m.addOutput(errorStyle.Render("error: " + r.Error.Error()))
-		} else {
-			if strings.TrimSpace(r.Stdout) != "" {
-				for _, line := range strings.Split(strings.TrimRight(r.Stdout, "\n"), "\n") {
-					m.addOutput(outputStyle.Render(line))
-				}
-			}
-			if strings.TrimSpace(r.Stderr) != "" {
-				for _, line := range strings.Split(strings.TrimRight(r.Stderr, "\n"), "\n") {
-					m.addOutput(errorStyle.Render(line))
-				}
-			}
-			if r.ExitCode != 0 {
-				m.addOutput(dimStyle.Render(fmt.Sprintf("  exit %d", r.ExitCode)))
-			}
+	case procOutputMsg:
+		if msg.proc != m.running {
+			return m, nil
 		}
-		// Tell AI about the command.
-		if m.aiEnabled && m.aiSession != nil && m.aiBridge != nil {
-			go m.aiBridge.Send(ai.Message{ //nolint
-				Type: "command",
-				Data: r.Command + "\n" + r.CombinedOutput(),
-			})
+		m.appendProcLines(msg.lines)
+		return m, waitProc(msg.proc)
+
+	case procDoneMsg:
+		if msg.proc != m.running {
+			return m, nil
 		}
-		m.syncViewport()
+		m.finishCommand(msg.result)
 		return m, nil
 
 	// ── AI messages ────────────────────────────────────────────────────────────
@@ -247,7 +213,6 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case errMsg:
 		m.addOutput(errorStyle.Render("error: " + msg.err.Error()))
-		m.syncViewport()
 		return m, nil
 	}
 
@@ -281,8 +246,12 @@ func (m AppModel) View() string {
 	if m.pendingPreview != "" {
 		pendingHint = previewStyle.Render("  [y] run  [n] cancel  [enter] edit")
 	}
-	statusContent := fmt.Sprintf("  %s  %s  │  Ctrl+O/P scroll  Ctrl+Q quit%s",
-		aiStatus, dimStyle.Render(m.executor.WorkDir()), pendingHint)
+	runHint := ""
+	if m.running != nil {
+		runHint = previewStyle.Render("  running… Ctrl+C stops it")
+	}
+	statusContent := fmt.Sprintf("  %s  %s  │  Ctrl+O/P scroll  Ctrl+Q quit%s%s",
+		aiStatus, dimStyle.Render(m.executor.WorkDir()), runHint, pendingHint)
 	statusBar := statusBarStyle.Width(m.width).Render(statusContent)
 
 	// ── Input line ─────────────────────────────────────────────────────────────
@@ -338,33 +307,195 @@ func (m *AppModel) recalcViewports() {
 }
 
 func (m *AppModel) syncViewport() {
-	m.termVP.SetContent(strings.Join(m.output, "\n"))
-	m.termVP.GotoBottom()
+	m.out.setWidth(m.termVP.Width)
+	follow := m.termVP.AtBottom()
+	m.termVP.SetContent(m.out.content())
+	if follow {
+		m.termVP.GotoBottom()
+	}
 }
 
 func (m *AppModel) syncAIViewport() {
-	if len(m.aiHistory) > 0 {
-		m.aiVP.SetContent(strings.Join(m.aiHistory, "\n"))
-		m.aiVP.GotoBottom()
-	}
+	m.aiLog.setWidth(m.aiVP.Width)
+	m.aiVP.SetContent(m.aiLog.content())
+	m.aiVP.GotoBottom()
 }
 
-// ── Output helpers ────────────────────────────────────────────────────────────
-
 func (m *AppModel) addOutput(line string) {
-	m.output = append(m.output, line)
-	if len(m.output) > 2000 {
-		m.output = m.output[len(m.output)-2000:]
-	}
+	m.out.add(line)
 	m.syncViewport()
 }
 
 func (m *AppModel) addAIOutput(line string) {
-	m.aiHistory = append(m.aiHistory, line)
-	if len(m.aiHistory) > 500 {
-		m.aiHistory = m.aiHistory[len(m.aiHistory)-500:]
-	}
+	m.aiLog.add(line)
 	m.syncAIViewport()
+}
+
+var (
+	errStyleOnce sync.Once
+	errPrefix    string
+	errSuffix    string
+)
+
+func stderrText(s string) string {
+	errStyleOnce.Do(func() {
+		r := errorStyle.Render("\x00")
+		if i := strings.IndexByte(r, 0); i >= 0 {
+			errPrefix, errSuffix = r[:i], r[i+1:]
+		}
+	})
+	return errPrefix + s + errSuffix
+}
+
+func (m *AppModel) appendProcLines(lines []terminal.Line) {
+	texts := make([]string, len(lines))
+	for i, l := range lines {
+		if l.Err {
+			texts[i] = stderrText(l.Text)
+		} else {
+			texts[i] = l.Text
+		}
+	}
+	partial := len(lines) > 0 && lines[len(lines)-1].Partial
+	m.out.addLines(texts, partial)
+	m.syncViewport()
+}
+
+func waitProc(p *terminal.Process) tea.Cmd {
+	return func() tea.Msg {
+		lines, ok := <-p.Output()
+		if !ok {
+			return procDoneMsg{proc: p, result: p.Result()}
+		}
+		return procOutputMsg{proc: p, lines: lines}
+	}
+}
+
+func (m *AppModel) quit() tea.Cmd {
+	if m.running != nil {
+		m.running.Kill()
+		m.running = nil
+	}
+	if m.aiBridge != nil {
+		m.aiBridge.Stop()
+	}
+	return tea.Quit
+}
+
+func (m *AppModel) interrupt() tea.Cmd {
+	if m.running != nil {
+		if !m.stopping {
+			m.stopping = true
+			m.running.Cancel()
+			m.addOutput(dimStyle.Render("  stopping…"))
+		}
+		return nil
+	}
+	if m.input.Value() != "" {
+		m.input.SetValue("")
+		return nil
+	}
+	if !m.quitHintShown {
+		m.quitHintShown = true
+		m.addOutput(hintStyle.Render("  Nothing is running. Press Ctrl+Q to quit Synapse."))
+	}
+	return nil
+}
+
+func (m *AppModel) submit() tea.Cmd {
+	raw := strings.TrimSpace(m.input.Value())
+	if raw == "" {
+		return nil
+	}
+	if m.running != nil {
+		m.addOutput(hintStyle.Render("  A command is still running. Wait for it to finish or press Ctrl+C to stop it."))
+		return nil
+	}
+	m.input.SetValue("")
+	m.quitHintShown = false
+
+	switch strings.ToLower(raw) {
+	case "open my ai":
+		return m.openAI()
+	case "close my ai":
+		return m.closeAI()
+	case "clear", "cls":
+		m.out.clear()
+		m.syncViewport()
+		return nil
+	case "exit", "quit", "logout":
+		m.addOutput(cmdEchoStyle.Render("$ " + raw))
+		m.addOutput(hintStyle.Render("  To close Synapse, press Ctrl+Q."))
+		return nil
+	}
+
+	if m.aiEnabled && m.aiSession != nil {
+		m.aiSession.RecordCommand(raw)
+	}
+
+	if m.aiEnabled && m.aiBridge != nil && looksLikeNaturalLanguage(raw) {
+		m.addOutput(dimStyle.Render("  AI: translating..."))
+		return m.aiTranslate(raw)
+	}
+
+	return m.runCommand(raw)
+}
+
+func (m *AppModel) runCommand(command string) tea.Cmd {
+	m.addOutput(cmdEchoStyle.Render("$ " + command))
+	if sh := m.executor.Shell(); sh != nil && terminal.NeedsTerminal(command, sh.Kind) != terminal.NoTerminal {
+		m.addOutput(errorStyle.Render("  This program needs the full terminal screen, which Synapse cannot give it yet."))
+		return nil
+	}
+	p, err := m.executor.Start(command)
+	if err != nil {
+		m.addOutput(errorStyle.Render("  Could not run the command: " + err.Error()))
+		return nil
+	}
+	if p.Notice != "" {
+		m.addOutput(hintStyle.Render("  " + p.Notice))
+	}
+	m.running = p
+	m.stopping = false
+	return waitProc(p)
+}
+
+func (m *AppModel) finishCommand(res *terminal.Result) {
+	m.running = nil
+	m.stopping = false
+	switch {
+	case res.Err != nil:
+		m.addOutput(errorStyle.Render("  error: " + res.Err.Error()))
+	case res.Canceled:
+		m.addOutput(dimStyle.Render("  stopped"))
+	case res.ExitCode != 0:
+		m.addOutput(dimStyle.Render(fmt.Sprintf("  exit %d", res.ExitCode)))
+		if wantedKeyboard(res.Tail) {
+			m.addOutput(hintStyle.Render("  This command wanted to ask you something, but Synapse cannot pass your typing to it. Run it in your usual terminal app instead."))
+		}
+	}
+	if m.aiEnabled && m.aiSession != nil && m.aiBridge != nil {
+		bridge := m.aiBridge
+		data := res.Command + "\n" + res.Tail
+		go bridge.Send(ai.Message{Type: "command", Data: data}) //nolint
+	}
+}
+
+var keyboardHints = []string{
+	"a terminal is required", "not a terminal", "not a tty", "no tty present", "inappropriate ioctl for device",
+	"device not configured", "no such device or address", "input device is not a tty", "could not read username",
+	"could not read password", "noninteractive mode", "read and prompt functionality is not available",
+	"eoferror", "can't open terminal", "cannot open terminal", "unable to open /dev/tty",
+}
+
+func wantedKeyboard(tail string) bool {
+	lower := strings.ToLower(tail)
+	for _, h := range keyboardHints {
+		if strings.Contains(lower, h) {
+			return true
+		}
+	}
+	return false
 }
 
 // ── AI control ────────────────────────────────────────────────────────────────
@@ -404,19 +535,10 @@ func (m *AppModel) closeAI() tea.Cmd {
 	}
 	m.aiSession = nil
 	m.aiEnabled = false
-	m.aiHistory = []string{}
+	m.aiLog.clear()
 	m.addOutput(dimStyle.Render("AI assistant closed."))
 	m.recalcViewports()
 	return nil
-}
-
-// ── Commands ──────────────────────────────────────────────────────────────────
-
-func (m *AppModel) runCommand(command string) tea.Cmd {
-	exec := m.executor
-	return func() tea.Msg {
-		return commandResultMsg{exec.Run(command)}
-	}
 }
 
 func (m *AppModel) aiTranslate(text string) tea.Cmd {
