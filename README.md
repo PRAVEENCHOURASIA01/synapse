@@ -47,6 +47,7 @@ It installs Synapse into `%LOCALAPPDATA%\Programs\Synapse` and adds it to your P
 - For the optional AI only:
   - **Python 3.10 or newer**. Get it from [python.org](https://www.python.org/downloads/) (on Windows, tick "Add python.exe to PATH" in the installer). On Ubuntu or Debian: `sudo apt install python3 python3-venv`.
   - **3 to 10 GB of free disk space** for the AI model, and ideally **8 GB of memory or more** (16 GB for the larger models).
+  - On Intel or AMD computers, a processor with **AVX2**, which nearly every computer made since 2015 has.
 
 ---
 
@@ -105,6 +106,8 @@ Synapse shows the command it suggests. **Nothing runs until you confirm:**
 - type `e` to put it in the input box so you can change it first,
 - type `n` or press `Esc` to cancel.
 
+If a suggested command deletes or overwrites files, Synapse shows a warning above it. The AI can get things wrong, so always read the command before you type `y`.
+
 Everything happens on your computer. The internet is only used once, during setup, to download the model and the AI engine.
 
 If the AI is not set up and you type plain English, Synapse tells you how to turn it on.
@@ -141,6 +144,8 @@ synapse --help      # show the options
 **The model download stopped.** Run `synapse --setup` and pick the same model; it continues from where it stopped.
 
 **The AI engine could not be installed.** The message says why, and the full details are in `~/.synapse/logs/setup.log`. On Intel Macs and Windows on ARM there is no ready-made AI engine, so setup has to build it, which needs developer tools (Xcode Command Line Tools on macOS: `xcode-select --install`; Visual Studio Build Tools with C++ and CMake on Windows).
+
+**Setup says the AI engine does not run on this computer's processor.** The ready-made AI engine needs a processor with AVX2 on Intel and AMD computers. Press `s` to skip the AI; everything else in Synapse works without it.
 
 **"The AI stopped".** Type `open my ai` to start it again. The reason is in `~/.synapse/logs/engine.log`.
 
