@@ -67,7 +67,11 @@ def handle(message, channel, engine, parser, memory, suggester):
         except TranslationError as exc:
             channel.send(type="error", id=request_id, data=str(exc))
     elif kind == "query":
-        answer = engine.answer(data, memory.recent_context(n=20))
+        answer = engine.answer(
+            data,
+            memory.recent_context(n=20),
+            os_name=str(message.get("os", "") or sys.platform),
+        )
         channel.send(type="response", id=request_id, data=answer)
     elif kind == "command":
         memory.record(data)
