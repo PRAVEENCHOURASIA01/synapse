@@ -108,6 +108,8 @@ Synapse shows the command it suggests. **Nothing runs until you confirm:**
 
 If a suggested command deletes or overwrites files, Synapse shows a warning above it. The AI can get things wrong, so always read the command before you type `y`.
 
+**Ask a question by ending it with `?`**, for example `what did I just do?` or `what did I delete?`. The AI answers in words instead of suggesting a command, using the commands you ran in this session and the end of their output. Now and then the AI panel shows a tip such as "You've deleted many files. For a summary, ask: what did I delete?"; type that question to get the summary.
+
 Everything happens on your computer. The internet is only used once, during setup, to download the model and the AI engine.
 
 If the AI is not set up and you type plain English, Synapse tells you how to turn it on.
@@ -181,9 +183,7 @@ The second line in each removes your settings, models and the AI engine. The ins
 
 These are described in older notes about Synapse but do not work in this version:
 
-- **Split panels** (splitting the screen into several terminals). There is no code for this yet.
-- **Questions about your session**, such as "what did I just do?". The AI engine can answer these, but Synapse does not send them to it yet; they are treated as requests for a command.
-- **Answering the AI's tips.** With the AI on, the AI panel sometimes shows a tip such as "You've deleted many files. Want a quick summary of what was removed this session?". There is no way to answer these yet. Typing `yes` runs the `yes` program instead; press `Ctrl+C` to stop it.
+- **Split panels** (splitting the screen into several terminals). This was planned but never built.
 - **Shell state between commands.** Each command runs on its own, so `export`, `alias` and shell variables set in one command are gone in the next. `cd` is the exception.
 - **Commands that ask questions while running**, unless they are full-screen programs (see [Troubleshooting](#troubleshooting)).
 
