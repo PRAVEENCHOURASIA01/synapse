@@ -88,6 +88,7 @@ type AppModel struct {
 	aiReady   bool
 	aiModel   bool
 	aiPending int
+	aiAsking  bool
 
 	out   *outputLog
 	aiLog *outputLog
@@ -534,7 +535,11 @@ func (m *AppModel) submit() tea.Cmd {
 	if m.aiPending != 0 {
 		switch strings.ToLower(raw) {
 		case "y", "yes", "e", "edit":
-			m.addOutput(hintStyle.Render("  The AI is still working out the command. Wait for its suggestion, then type y."))
+			if m.aiAsking {
+				m.addOutput(hintStyle.Render("  The AI is still answering your question. Wait for its answer."))
+			} else {
+				m.addOutput(hintStyle.Render("  The AI is still working out the command. Wait for its suggestion, then type y."))
+			}
 			return nil
 		case "n", "no":
 			m.aiPending = 0
@@ -563,7 +568,7 @@ func (m *AppModel) submit() tea.Cmd {
 	}
 
 	if m.aiEnabled && looksLikeNaturalLanguage(raw, m.shellKind()) {
-		return m.askAI(raw)
+		return m.askAI(raw, strings.HasSuffix(raw, "?"))
 	}
 
 	return m.runCommand(raw)
@@ -723,7 +728,7 @@ func (m *AppModel) closeAI() tea.Cmd {
 	return nil
 }
 
-func (m *AppModel) askAI(text string) tea.Cmd {
+func (m *AppModel) askAI(text string, question bool) tea.Cmd {
 	m.addOutput(cmdEchoStyle.Render("» " + text))
 	if m.aiBridge == nil {
 		m.addOutput(hintStyle.Render("  The AI is not running. Type `open my ai` to start it again."))
@@ -733,14 +738,21 @@ func (m *AppModel) askAI(text string) tea.Cmd {
 	if sh := m.executor.Shell(); sh != nil {
 		shell = sh.Path
 	}
-	id, err := m.aiBridge.Request(ai.Message{Type: "translate", Data: text, Cwd: m.executor.WorkDir(), Shell: shell, OS: runtime.GOOS})
+	kind := "translate"
+	if question {
+		kind = "query"
+	}
+	id, err := m.aiBridge.Request(ai.Message{Type: kind, Data: text, Cwd: m.executor.WorkDir(), Shell: shell, OS: runtime.GOOS})
 	if err != nil {
 		m.addOutput(errorStyle.Render("  AI: " + err.Error()))
 		return nil
 	}
 	m.aiPending = id
+	m.aiAsking = question
 	m.addAIOutput(cmdEchoStyle.Render("  » " + text))
-	if m.aiReady {
+	if m.aiReady && question {
+		m.addOutput(dimStyle.Render("  AI: thinking about your question…"))
+	} else if m.aiReady {
 		m.addOutput(dimStyle.Render("  AI: working out the command…"))
 	} else {
 		m.addOutput(dimStyle.Render("  AI: still loading; it will answer as soon as it is ready…"))
@@ -787,7 +799,18 @@ func (m *AppModel) handleAI(msg ai.Message) {
 		}
 		m.addAIOutput(errorStyle.Render("  " + msg.Data))
 	case "response":
-		m.addAIOutput(aiOutputStyle.Render("  " + msg.Data))
+		if msg.ID != 0 && msg.ID != m.aiPending {
+			return
+		}
+		m.aiPending = 0
+		answer := strings.TrimSpace(msg.Data)
+		if answer == "" {
+			answer = "The AI had no answer to that. Try asking it another way."
+		}
+		for _, line := range strings.Split(answer, "\n") {
+			m.addAIOutput(aiOutputStyle.Render("  " + line))
+			m.addOutput(aiOutputStyle.Render("  " + line))
+		}
 	case "suggestion":
 		m.addAIOutput(previewStyle.Render("  💡 " + msg.Data))
 	case "exited":

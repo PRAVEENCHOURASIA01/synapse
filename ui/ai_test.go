@@ -289,3 +289,46 @@ func TestAnswerTypedBeforeSuggestionArrivesIsNotRun(t *testing.T) {
 		t.Fatalf("n should stop waiting for the AI:\n%s", ansi.Strip(m.out.content()))
 	}
 }
+
+func TestQuestionIsAnsweredNotTurnedIntoACommand(t *testing.T) {
+	m, _ := newAIApp(t)
+	m, listen := submit(t, m, "open my ai")
+	m, listen = pumpAI(t, m, listen, func(m AppModel) bool { return m.aiReady })
+	m, _ = submit(t, m, "what did I just do?")
+	if m.aiPending == 0 || !m.aiAsking {
+		t.Fatalf("question not sent:\n%s", ansi.Strip(m.out.content()))
+	}
+	m, _ = pumpAI(t, m, listen, func(m AppModel) bool { return m.aiPending == 0 })
+	out := ansi.Strip(m.out.content())
+	if m.pendingPreview != "" {
+		t.Fatalf("a question was turned into a command: %q", m.pendingPreview)
+	}
+	if !strings.Contains(out, "No AI model is loaded, so Synapse cannot answer questions yet") {
+		t.Fatalf("the answer was not shown:\n%s", out)
+	}
+}
+
+func TestQuestionAnswerHandling(t *testing.T) {
+	m := *NewAppModel(&config.Config{UserName: "Tester"})
+	m, _ = update(t, m, tea.WindowSizeMsg{Width: 140, Height: 30})
+	m.aiPending = 5
+	m.aiAsking = true
+	m, _ = submit(t, m, "y")
+	if m.running != nil || !strings.Contains(ansi.Strip(m.out.content()), "still answering your question") {
+		t.Fatalf("y while waiting for an answer:\n%s", ansi.Strip(m.out.content()))
+	}
+	m.handleAI(ai.Message{Type: "response", ID: 4, Data: "an old answer"})
+	if strings.Contains(ansi.Strip(m.out.content()), "an old answer") || m.aiPending != 5 {
+		t.Fatal("an answer to a cancelled question was shown")
+	}
+	m.handleAI(ai.Message{Type: "response", ID: 5, Data: "You listed the files.\nThen you deleted notes.txt."})
+	out := ansi.Strip(m.out.content())
+	if m.aiPending != 0 || !strings.Contains(out, "  You listed the files.") || !strings.Contains(out, "  Then you deleted notes.txt.") {
+		t.Fatalf("answer not shown:\n%s", out)
+	}
+	m.aiPending = 6
+	m.handleAI(ai.Message{Type: "response", ID: 6, Data: "  "})
+	if !strings.Contains(ansi.Strip(m.out.content()), "The AI had no answer") {
+		t.Fatal("an empty answer was not explained")
+	}
+}
