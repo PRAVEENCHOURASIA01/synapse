@@ -23,37 +23,37 @@ _RULES: list[SuggestionRule] = [
     SuggestionRule(
         keywords=["wget", "curl", "download"],
         min_occurrences=3,
-        message="You've downloaded several files. Want me to help organise them?",
+        message="You've downloaded several files. To see what came in, ask: what did I download?",
         look_back=10,
     ),
     SuggestionRule(
         keywords=[".jpg", ".png", ".jpeg", ".gif", ".webp"],
         min_occurrences=3,
-        message="You've moved or worked with many images. Want me to sort them into subfolders?",
+        message="You've worked with many images. To recap, ask: what images did I work with?",
         look_back=10,
     ),
     SuggestionRule(
         keywords=["rm ", "delete", "unlink"],
         min_occurrences=4,
-        message="You've deleted many files. Want a quick summary of what was removed this session?",
+        message="You've deleted many files. For a summary, ask: what did I delete?",
         look_back=10,
     ),
     SuggestionRule(
         keywords=["git commit", "git push"],
         min_occurrences=3,
-        message="You've been committing frequently. Want a summary of today's git activity?",
+        message="You've been committing often. For a summary, ask: what did I commit?",
         look_back=15,
     ),
     SuggestionRule(
         keywords=["npm install", "pip install", "brew install"],
         min_occurrences=3,
-        message="You've installed several packages. Want me to list what was installed this session?",
+        message="You've installed several packages. To list them, ask: what did I install?",
         look_back=15,
     ),
     SuggestionRule(
         keywords=["permission denied", "sudo"],
         min_occurrences=2,
-        message="You've hit permission errors. Want help diagnosing the issue?",
+        message="You've hit permission errors. For help, ask: why did I get permission denied?",
         look_back=5,
     ),
 ]
