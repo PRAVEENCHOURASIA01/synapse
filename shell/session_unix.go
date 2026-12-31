@@ -106,7 +106,8 @@ func (s *Session) launch(withSettings bool, wait time.Duration) error {
 	}
 	cmd := exec.Command(s.path, s.args(withSettings)...)
 	cmd.Dir = s.dir
-	cmd.Env = append(os.Environ(), "SYNAPSE=1", "PWD="+s.dir, "DISABLE_AUTO_UPDATE=true", "DISABLE_UPDATE_PROMPT=true")
+	cmd.Env = append(os.Environ(), "SYNAPSE=1", "PWD="+s.dir, "DISABLE_AUTO_UPDATE=true", "DISABLE_UPDATE_PROMPT=true",
+		"skip_global_compinit=1") // on Ubuntu, setting up completion can stop to ask a question
 	cmd.ExtraFiles = []*os.File{read} // the shell sees this as file 3
 	tty, err := pty.StartWithSize(cmd, windowSize())
 	read.Close()
@@ -143,9 +144,11 @@ func (s *Session) launch(withSettings bool, wait time.Duration) error {
 func (s *Session) args(withSettings bool) []string {
 	marker := strings.TrimPrefix(string(s.marker), "\x1b")
 	if s.name == "fish" {
+		// fish does not let read use file 3 directly, but it can open it by name.
 		script := `function __synapse_mark; printf '\e%s%s;%s\a' '` + marker + `' $argv[1] "$PWD"; end
+function __synapse_int --on-signal INT; end
 __synapse_mark 0
-while read -z -l __synapse_cmd <&3
+while read -z -l __synapse_cmd </dev/fd/3
   eval $__synapse_cmd 3<&-
   __synapse_mark $status
 end`

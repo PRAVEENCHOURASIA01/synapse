@@ -6,7 +6,7 @@ import (
 )
 
 func TestIsEnglish(t *testing.T) {
-	programs := set(`ls git find make sort npm install convert who which cat grep python3 docker brew curl
+	programs := set(`what ls git find make sort npm install convert who which cat grep python3 docker brew curl
 		file open say cp mv rm head time ssh vim node go cargo touch top du df tar mkdir`)
 	lookPath = func(name string) (string, error) {
 		if programs[name] {
@@ -17,7 +17,7 @@ func TestIsEnglish(t *testing.T) {
 	alias := func(w string) bool { return w == "gst" }
 
 	for _, line := range []string{
-		"find all python files here", "find files bigger than 100 MB", "how much disk space is left?",
+		"find all python files here", "find files bigger than 100 MB", "what is taking", "what do my notes say", "how much disk space is left?",
 		"what is using port 3000", "who is using port 3000", "which process is using the most memory",
 		"make a folder called holiday", "sort my downloads by type", "kill the process on port 8080",
 		"install ffmpeg", "delete all .DS_Store files", "summarize notes.txt", "show me the biggest files",

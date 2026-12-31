@@ -5,6 +5,7 @@ on:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "film/**"
       - "LICENSE"
       - ".github/workflows/release.yml"
       - "scripts/build-release.sh"

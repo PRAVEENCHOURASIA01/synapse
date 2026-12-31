@@ -21,9 +21,9 @@ var (
 	// request: "find the", "make a", "kill all".
 	verbs = set(`find make sort kill open set move copy cut split test install convert compress
 		time head watch look start stop run search get put join print write read help type clear
-		play pause go change convert compare merge download zip unzip file nice host history fix which who say`)
+		play pause go change convert compare merge download zip unzip file nice host history fix which who what when say`)
 	afterVerb = set(`the a an all my every each this that these those me some any everything anything
-		what which how is are was does process processes files folders app apps program out up
+		what which how is are was were do does did can should process processes files folders app apps program out up
 		biggest largest smallest newest oldest big large small old new duplicate empty unused`)
 
 	// First words that start a request and are not programs people type.
