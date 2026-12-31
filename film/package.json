@@ -2,6 +2,12 @@
   "name": "synapse-film",
   "private": true,
   "type": "module",
-  "scripts": { "render": "uv run --with numpy python music.py && node render.mjs" },
-  "dependencies": { "@xterm/xterm": "^6.0.0", "playwright-core": "^1.50.0" }
+  "scripts": {
+    "render": "uv run --with numpy --with scipy python music.py && node render.mjs"
+  },
+  "dependencies": {
+    "@xterm/xterm": "^6.0.0",
+    "playwright-core": "^1.50.0",
+    "three": "^0.188.0"
+  }
 }

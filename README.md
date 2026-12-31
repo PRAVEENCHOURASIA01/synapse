@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://praveenchourasia01.github.io/synapse/"><img src="docs/poster.jpg" alt="Synapse finding what takes up space in a folder" width="820"></a>
+  <a href="https://praveenchourasia01.github.io/synapse/"><img src="docs/thumbnail.jpg" alt="Watch the Synapse film" width="820"></a>
 </p>
 
 Synapse is a terminal you can talk to. Type a command and it runs, as in any terminal. Type what you want in plain words and the AI model **already on your computer** works it out: it suggests a command, you press Enter, it reads the result and tells you the answer.
