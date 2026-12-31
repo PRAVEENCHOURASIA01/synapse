@@ -1,25 +1,8 @@
 # Build
-synapse
-
-# Go
-bin/
+/synapse
+/dist/
 *.exe
-
-# Python
-__pycache__/
-*.pyc
-.venv/
-.env
-
-# Models
-models/
-*.gguf
-
-# User config
-.synapse/
+synapse-test-build*
 
 # OS
 .DS_Store
-
-# CI
-synapse-test-build*

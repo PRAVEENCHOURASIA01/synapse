@@ -51,7 +51,7 @@ function Install-Synapse {
         try {
             Copy-Item -Force (Join-Path $unpacked 'synapse.exe') $target
         } catch {
-            throw "could not write $target. If Synapse is running, quit it with Ctrl+Q and try again."
+            throw "could not write $target. If Synapse is running, close it with /exit and try again."
         }
         Copy-Item -Force (Join-Path $unpacked 'README.md') (Join-Path $installDir 'README.md')
         Copy-Item -Force (Join-Path $unpacked 'LICENSE') (Join-Path $installDir 'LICENSE.txt')

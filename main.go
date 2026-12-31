@@ -1,85 +1,79 @@
+// Synapse is a terminal that understands plain language, using an AI model
+// that runs on your own computer.
 package main
 
 import (
-	"errors"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/synapse-terminal/synapse/config"
-	"github.com/synapse-terminal/synapse/ui"
+	"github.com/PRAVEENCHOURASIA01/synapse/app"
+	"github.com/PRAVEENCHOURASIA01/synapse/config"
+	"github.com/mattn/go-isatty"
 )
 
 var version = "dev"
 
-const usage = `Synapse: a terminal with an optional local AI assistant.
+const usage = `Synapse is a terminal that understands plain language, using an AI model
+that runs on your own computer.
 
-Usage:
-  synapse            start Synapse
-  synapse --setup    run the first-time setup again (for example to set up the AI)
-  synapse --version  show the version
-  synapse --help     show this help
+  synapse                          open Synapse
+  synapse "what is using port 80"  ask one thing, then return to your shell
+  cat log.txt | synapse "explain"  ask about some text
+
+  --help, --version
 `
 
 func main() {
-	setup := false
-	for _, arg := range os.Args[1:] {
-		switch arg {
-		case "--setup", "setup":
-			setup = true
-		case "--version", "-v", "version":
-			fmt.Println("synapse " + version)
-			return
-		case "--help", "-h", "help":
+	args := os.Args[1:]
+	if len(args) > 0 {
+		switch args[0] {
+		case "-h", "--help", "help":
 			fmt.Print(usage)
 			return
-		default:
-			fmt.Fprintf(os.Stderr, "synapse: unknown option %q\n\n%s", arg, usage)
-			os.Exit(2)
+		case "-v", "--version", "version":
+			fmt.Println("synapse " + version)
+			return
+		}
+		if strings.HasPrefix(args[0], "-") {
+			fail(fmt.Errorf("unknown option %s\n\n%s", args[0], usage))
 		}
 	}
-
-	ignoreStopSignal()
-
-	notice := ""
 	cfg, err := config.Load()
-	var damaged *config.DamagedError
-	switch {
-	case errors.As(err, &damaged):
-		notice = "Your settings file could not be read, so Synapse will ask its setup questions again."
-		if damaged.Backup != "" {
-			notice = "Your settings file could not be read. Synapse kept a copy at " + tildePath(damaged.Backup) + " and will ask its setup questions again."
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "synapse: your settings could not be read, so Synapse is starting fresh:", err)
+	}
+	piped := ""
+	if !isatty.IsTerminal(os.Stdin.Fd()) && !isatty.IsCygwinTerminal(os.Stdin.Fd()) {
+		if len(args) == 0 {
+			fail(fmt.Errorf("open Synapse in a terminal window, or ask something: synapse \"your question\""))
 		}
-	case err != nil:
-		fmt.Fprintf(os.Stderr, "Synapse could not read its settings: %v\n", err)
-		os.Exit(1)
+		data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+		if err != nil {
+			fail(err)
+		}
+		piped = strings.TrimSpace(string(data))
+		if piped == "" {
+			piped = "(nothing)"
+		}
 	}
-
-	var initialModel tea.Model
-	if setup || notice != "" || !cfg.OnboardingComplete {
-		onboarding := ui.NewOnboardingModel(cfg)
-		onboarding.SetNotice(notice)
-		initialModel = onboarding
+	a, err := app.New(cfg)
+	if err != nil {
+		fail(err)
+	}
+	if len(args) > 0 {
+		err = a.Once(strings.Join(args, " "), piped)
 	} else {
-		initialModel = ui.NewAppModel(cfg)
+		err = a.Run()
 	}
-
-	p := tea.NewProgram(initialModel, tea.WithAltScreen(), tea.WithMouseCellMotion())
-	if _, err := p.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "synapse: %v\n", err)
-		os.Exit(1)
+	a.Close()
+	if err != nil {
+		fail(err)
 	}
 }
 
-func tildePath(path string) string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return path
-	}
-	if rel, err := filepath.Rel(home, path); err == nil && !strings.HasPrefix(rel, "..") {
-		return filepath.Join("~", rel)
-	}
-	return path
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "synapse:", err)
+	os.Exit(1)
 }

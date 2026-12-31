@@ -1,259 +1,123 @@
+<h1 align="center">✦ Synapse</h1>
+
+<p align="center"><b>The terminal that understands you. With an AI that never leaves your computer.</b></p>
+
+<p align="center">
+  <a href="https://praveenchourasia01.github.io/synapse/"><b>Watch the film</b></a> ·
+  <a href="#install">Install</a> ·
+  <a href="#connect-your-ai-model">Connect your model</a>
+</p>
+
+<p align="center">
+  <a href="https://praveenchourasia01.github.io/synapse/"><img src="docs/poster.jpg" alt="Synapse finding what takes up space in a folder" width="820"></a>
+</p>
+
+Synapse is a terminal you can talk to. Type a command and it runs, as in any terminal. Type what you want in plain words and the AI model **already on your computer** works it out: it suggests a command, you press Enter, it reads the result and tells you the answer.
+
 ```
-███████╗██╗   ██╗███╗   ██╗ █████╗ ██████╗ ███████╗███████╗
-██╔════╝╚██╗ ██╔╝████╗  ██║██╔══██╗██╔══██╗██╔════╝██╔════╝
-███████╗ ╚████╔╝ ██╔██╗ ██║███████║██████╔╝███████╗█████╗
-╚════██║  ╚██╔╝  ██║╚██╗██║██╔══██║██╔═══╝ ╚════██║██╔══╝
-███████║   ██║   ██║ ╚████║██║  ██║██║     ███████║███████╗
-╚══════╝   ╚═╝   ╚═╝  ╚═══╝╚═╝  ╚═╝╚═╝     ╚══════╝╚══════╝
+~/Downloads
+✦ what is the biggest file here?
 
-Terminal workspace. AI-enhanced. Open source.
+  ▌ du -ah . | sort -rh | head -n 5
+  enter run   e edit   a run all steps   esc cancel
 ```
 
-**Synapse is a terminal with an optional AI assistant that runs entirely on your own computer.** You type commands as you would in any terminal. If you turn the AI on, you can also type what you want in plain English, such as `find all python files here`, and Synapse suggests the command. Nothing runs until you say yes, and nothing you type is sent to the internet.
-
-<img width="3040" height="1579" alt="Synapse running in a terminal" src="https://github.com/user-attachments/assets/30b97a18-063a-41f0-9ae0-5f9ab381cefa" />
-
----
+- **Offline.** It talks to Ollama, LM Studio, llama.cpp, Jan or vLLM on your own machine. No account, no key, no tracking.
+- **Nothing runs until you say so.** Commands that delete, overwrite or use `sudo` come with a warning, and Enter cancels them.
+- **It finishes the job.** It sees what a command printed, so it can take the next step, correct itself, or simply answer.
+- **It is still your terminal.** Your own zsh, bash or fish runs underneath, with your aliases and settings. `vim`, `ssh` and `sudo` work normally.
 
 ## Install
 
-### macOS and Linux
-
-Open the **Terminal** app, paste this line and press Enter:
+**macOS and Linux**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/PRAVEENCHOURASIA01/synapse/main/scripts/install.sh | sh
 ```
 
-It downloads Synapse, checks the download is complete, puts it in `~/.local/bin` and adds that folder to your PATH. Then **open a new terminal window** and type:
-
-```bash
-synapse
-```
-
-### Windows
-
-Open **PowerShell** (press the Windows key, type `PowerShell`, press Enter), paste this line and press Enter:
+**Windows** (PowerShell)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/PRAVEENCHOURASIA01/synapse/main/scripts/install.ps1 | iex"
 ```
 
-It installs Synapse into `%LOCALAPPDATA%\Programs\Synapse` and adds it to your PATH. Then **open a new PowerShell or Terminal window** and type `synapse`.
+**With Go**: `go install github.com/PRAVEENCHOURASIA01/synapse@latest`
 
-### What you need
+Then open a new terminal window and type `synapse`.
 
-- **macOS 13 (Ventura) or newer** on Apple Silicon or Intel, **Linux** on 64-bit Intel/AMD or ARM, or **Windows 10 or 11** (64-bit).
-- For the optional AI only:
-  - **Python 3.10 or newer**. Get it from [python.org](https://www.python.org/downloads/) (on Windows, tick "Add python.exe to PATH" in the installer). On Ubuntu or Debian: `sudo apt install python3 python3-venv`.
-  - **3 to 10 GB of free disk space** for the AI model, and ideally **8 GB of memory or more** (16 GB for the larger models).
-  - On Intel or AMD computers, a processor with **AVX2**, which nearly every computer made since 2015 has.
+## Connect your AI model
 
----
+If you already run a model, there is nothing to set up. Synapse looks for these when it starts:
 
-## First start
-
-The first time you run `synapse` it asks two things:
-
-1. **What to call you.**
-2. **Whether to set up the AI.** Press `n` to skip it; you can set it up later with `synapse --setup`. Press `y` to choose a model. Synapse suggests models that fit your computer's memory:
-
-   | Your memory | Suggested models (download size) |
-   |---|---|
-   | Less than 16 GB | Llama 3.2 3B (2.0 GB, recommended), Gemma 3 4B (2.5 GB), Phi-3.5 Mini (2.4 GB) |
-   | 16 GB or more | Llama 3.1 8B (4.9 GB, recommended), Qwen 2.5 14B (9.0 GB), Llama 3.2 3B (2.0 GB) |
-
-   Synapse then downloads the model and installs the AI engine at the same time, showing progress, speed and time left. If you quit or lose your connection, run `synapse --setup` again and the download continues where it stopped. Every model is checked after downloading, so a damaged download is never used.
-
----
-
-## Using Synapse
-
-Type a command and press Enter, just like in any terminal. On macOS and Linux your usual shell runs the commands (zsh, bash, fish or sh); on Windows it is PowerShell.
-
-| Key | What it does |
+| App | Address |
 |---|---|
-| `Enter` | Run what you typed |
-| `Ctrl+C` | Stop the running command, or clear what you typed |
-| `PgUp` / `PgDn` | Scroll the output a page at a time |
-| `↑` / `↓`, `Ctrl+O` / `Ctrl+P` | Scroll the output a line, or five lines, at a time |
-| `Ctrl+Q` | Quit Synapse |
+| [Ollama](https://ollama.com) | `localhost:11434` (or `OLLAMA_HOST`) |
+| [LM Studio](https://lmstudio.ai) | `localhost:1234` |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` | `localhost:8080` |
+| [Jan](https://jan.ai) | `localhost:1337` |
+| [vLLM](https://github.com/vllm-project/vllm) | `localhost:8000` |
 
-- `cd` works as you would expect, and the current folder is shown at the bottom.
-- `clear` (or `cls`) clears the screen.
-- Programs that need the whole screen, such as `vim`, `nano`, `less`, `top`, `ssh` or `sudo`, get the full terminal while they run. When they finish you are back in Synapse.
+One model is used right away; with several, you choose. Anything else that speaks the Ollama or OpenAI API works with `/connect address`.
 
----
-
-## The AI assistant
-
-| Type this | What happens |
-|---|---|
-| `open my ai` | Starts the AI. The bottom bar shows "AI loading…" and then "AI on". The first start can take a minute. |
-| `close my ai` | Stops the AI and frees its memory. |
-
-With the AI on, type what you want in plain English:
-
-```
-find all python files here
-move all jpg files from downloads to pictures
-find files bigger than 100 MB
-```
-
-Synapse shows the command it suggests. **Nothing runs until you confirm:**
-
-- type `y` and press Enter to run it,
-- type `e` to put it in the input box so you can change it first,
-- type `n` or press `Esc` to cancel.
-
-If a suggested command deletes or overwrites files, Synapse shows a warning above it. The AI can get things wrong, so always read the command before you type `y`.
-
-**Ask a question by ending it with `?`**, for example `what did I just do?` or `what did I delete?`. The AI answers in words instead of suggesting a command, using the commands you ran in this session and the end of their output. Now and then the AI panel shows a tip such as "You've deleted many files. For a summary, ask: what did I delete?"; type that question to get the summary.
-
-Everything happens on your computer. The internet is only used once, during setup, to download the model and the AI engine.
-
-If the AI is not set up and you type plain English, Synapse tells you how to turn it on.
-
----
-
-## Settings and files
-
-Synapse keeps everything in one folder in your home folder: `~/.synapse` on macOS and Linux, `%USERPROFILE%\.synapse` on Windows.
-
-| Path | What it is |
-|---|---|
-| `config.json` | Your settings. If it ever gets damaged, Synapse keeps a copy and asks its setup questions again. |
-| `models/` | Downloaded AI models |
-| `venv/` | The AI engine (a private Python environment, separate from your own Python) |
-| `logs/setup.log`, `logs/engine.log` | Details for when something goes wrong |
-
-Useful commands:
+No model yet? Install [Ollama](https://ollama.com/download), then:
 
 ```bash
-synapse --setup     # run the setup again, for example to turn the AI on or choose another model
-synapse --version   # show the version
-synapse --help      # show the options
+ollama pull llama3.2:3b
 ```
 
----
+Bigger models give better answers. Synapse was developed with a 9B model on a 16 GB laptop.
 
-## Troubleshooting
+## Use it
 
-**`synapse: command not found` after installing.** Open a new terminal window so it picks up the new PATH. You can also start it directly: `~/.local/bin/synapse` (macOS, Linux) or `%LOCALAPPDATA%\Programs\Synapse\synapse.exe` (Windows).
+| Type | What happens |
+|---|---|
+| `git status` | Runs as a command |
+| `find my big videos` | Goes to your AI. The `❯` turns into `✦` as you type, so you always know which it will be |
+| `fix` | After a command fails: the AI finds out why and repairs it |
+| `? ...` / `! ...` | Always ask the AI / always run as a command |
+| `/model` | Choose another model |
+| `/connect address` | Use an AI server at another address |
+| `/new` | Start a new conversation |
+| `/exit` | Close Synapse |
 
-**Setup says Python is missing or too old.** Install Python 3.10 or newer (see [What you need](#what-you-need)), then run `synapse --setup`.
+`↑` `↓` go through earlier lines, `→` accepts the gray suggestion, `Tab` finishes file and command names, `Ctrl+C` stops a command or an answer. `/help` shows all of this.
 
-**The model download stopped.** Run `synapse --setup` and pick the same model; it continues from where it stopped.
-
-**The AI engine could not be installed.** The message says why, and the full details are in `~/.synapse/logs/setup.log`. On Intel Macs and Windows on ARM there is no ready-made AI engine, so setup has to build it, which needs developer tools (Xcode Command Line Tools on macOS: `xcode-select --install`; Visual Studio Build Tools with C++ and CMake on Windows).
-
-**Setup says the AI engine does not run on this computer's processor.** The ready-made AI engine needs a processor with AVX2 on Intel and AMD computers. Press `s` to skip the AI; everything else in Synapse works without it.
-
-**"The AI stopped".** Type `open my ai` to start it again. The reason is in `~/.synapse/logs/engine.log`.
-
-**A command waits for you to type something** (a question or a password prompt from a program Synapse does not know). Synapse cannot pass your typing to it; press `Ctrl+C` and run that command in your usual terminal app.
-
-**macOS says the app "cannot be opened because Apple cannot check it".** This only happens if you downloaded Synapse with a web browser. Use the install command above instead, or open System Settings → Privacy & Security and click "Open Anyway".
-
-**Windows shows "Windows protected your PC".** Click "More info" and then "Run anyway". Synapse is not code-signed, because signing certificates cost money.
-
----
-
-## Uninstall
-
-macOS and Linux:
+From any other shell, ask one thing and carry on:
 
 ```bash
-rm ~/.local/bin/synapse
-rm -rf ~/.synapse
+synapse "what is using port 3000"
+cat error.log | synapse "what went wrong here?"
 ```
 
-Windows (PowerShell):
+## Good to know
 
-```powershell
-Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\Synapse"
-Remove-Item -Recurse "$env:USERPROFILE\.synapse"
-```
+- Read a command before you run it. Local models make mistakes, and the warnings catch common risks, not every one.
+- What a command prints is sent to your model, and nowhere else. If you `/connect` to an address outside your network, Synapse says so clearly.
+- On Windows, commands run in PowerShell. Folders carry over from one command to the next, but variables you set do not.
+- Settings and history are in `~/.synapse`. To uninstall, delete that folder and `~/.local/bin/synapse` (on Windows, `%LOCALAPPDATA%\Programs\Synapse`).
+- If your server needs a key, set `SYNAPSE_API_KEY`.
 
-The second line in each removes your settings, models and the AI engine. The installer also added Synapse's folder to your PATH, in your shell's startup file (for example `~/.zshrc`, under "# Added by the Synapse installer") or in your user PATH on Windows; you can remove that too.
-
----
-
-## Not working yet
-
-These are described in older notes about Synapse but do not work in this version:
-
-- **Split panels** (splitting the screen into several terminals). This was planned but never built.
-- **Shell state between commands.** Each command runs on its own, so `export`, `alias` and shell variables set in one command are gone in the next. `cd` is the exception.
-- **Commands that ask questions while running**, unless they are full-screen programs (see [Troubleshooting](#troubleshooting)).
-
----
-
-## For developers
-
-Synapse is a Go program (the terminal and its screen, built with [Bubble Tea](https://github.com/charmbracelet/bubbletea)) plus a small Python program for the AI ([llama-cpp-python](https://github.com/abetlen/llama-cpp-python)). The Python files are built into the Go program, which unpacks them into `~/.synapse/engine/` and talks to them with JSON lines over stdin and stdout.
-
-### Build and run from source
-
-You need [Go](https://go.dev/dl/) (the version in `go.mod` or newer).
+## Develop
 
 ```bash
 git clone https://github.com/PRAVEENCHOURASIA01/synapse.git
 cd synapse
-go build -o synapse .
-./synapse
-```
-
-To build and install it into `~/.local/bin` in one step: `sh scripts/install.sh --from-source`.
-
-### Tests
-
-```bash
+go run .
 go test ./...
-python3 -m pip install pytest
-python3 -m pytest python-ai/tests
 ```
 
-- `go test ./...` includes a test that starts the real program in a pseudo-terminal with bash, zsh, sh and fish (when installed) and uses it like a person would. `go test -short ./...` skips it.
-- `SYNAPSE_TEST_INSTALL=1 go test -run TestInstallEngineForReal -v ./onboarding` installs the real AI engine into a temporary folder, downloads a 1 MB test model and asks it questions.
-
-GitHub Actions runs all of this on Linux, macOS and Windows for every push (see `.github/workflows/ci.yml`).
-
-### Project structure
-
 ```
-synapse/
-├── main.go             starts Synapse; handles --setup, --version and --help
-├── terminal/           finds the shell, runs commands, hands full-screen programs the terminal
-├── ui/                 the screen: the main workspace, setup screens, plain-English detection
-├── ai/                 starts the Python AI engine and talks to it; finds Python
-├── onboarding/         setup steps: model download (resumable, checked) and AI engine install
-├── config/             settings file, model list, memory detection
-├── python-ai/          the AI engine: model loading, plain English to commands, session memory
-└── scripts/
-    ├── install.sh          installer for macOS and Linux
-    ├── install.ps1         installer for Windows
-    └── build-release.sh    builds the release archives
+ai/       finds local AI servers, talks to them, holds the instructions for the model
+app/      the input line, telling requests from commands, warnings, the ask-run-read loop
+shell/    runs commands in your own shell on a real terminal
+config/   the settings file
+docs/     the website
+film/     the source of the film
+scripts/  installers and release builds
 ```
 
-### Making a release
-
-Push a version tag:
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-`.github/workflows/release.yml` then builds Synapse for macOS, Linux and Windows (Intel/AMD and ARM), tries both installers on all three systems, and publishes a GitHub release with the archives and a `checksums.txt` file. The install commands above always fetch the newest release.
-
-### Ground rules
-
-- The AI never runs a command without the person confirming it.
-- Every error is shown to the person with what to do next; nothing fails silently.
-
----
+Pushing a tag such as `v1.0.0` builds and publishes a release for macOS, Linux and Windows.
 
 ## License
 
-MIT License. See [LICENSE](LICENSE).
+[MIT](LICENSE)
